@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -31,24 +32,27 @@ import (
 // job's limit is the earlier of the two.
 //
 // Stopping a job: when it runs out of time its context is cancelled, and the
-// handler has a short grace to return. A handler that returns late counts
-// as out of time, never done. Go cannot stop a goroutine from outside, so a
-// handler still running when the grace ends is abandoned: it is logged as
-// CRITICAL, the batch goes on, and the job's outcome is the timeout's
-// (released or failed, never deleted), so the message is not acknowledged
-// while the handler may still act. Such a handler may still be running when
-// the message is delivered again; a handler must return when its context is
-// done.
+// handler has a short grace to return; its outcome (never an
+// acknowledgement) is reported only once it has. A handler that returns late
+// counts as out of time, never done. Go cannot stop a goroutine from
+// outside, so a handler still running when the grace ends, because it
+// ignores its context, is ended the only way it can be: one CRITICAL record
+// names it, and the process exits at once, with nothing of the batch
+// answered. The platform sees the connection drop, counts the invocation as
+// failed and delivers every message of the batch again, and the container,
+// its app process gone, is replaced. Settling any of the batch instead
+// would let the platform acknowledge a message whose handler can still act.
 const (
-	// margin is the most kept back from a timeout or deadline for answering.
-	margin = 5 * time.Second
-	// grace is how long past its limit a job is waited for, at most.
-	grace = time.Second
+	// answerMargin is the most kept back from a timeout or deadline for
+	// answering.
+	answerMargin = 5 * time.Second
+	// stopGrace is how long past its limit a job is waited for, at most.
+	stopGrace = time.Second
 	// maxCutSlack is the most of a job's full time that earlier work in its
 	// batch may take with the job still owning a timeout.
 	maxCutSlack = time.Second
-	// maxReleaseDelay is SQS's longest visibility timeout, in seconds.
-	maxReleaseDelay = 43200
+	// maxReleaseDelay is SQS's longest visibility timeout.
+	maxReleaseDelay = 12 * time.Hour
 )
 
 // jobTime is how long a job may run on a queue with the given timeout.
@@ -68,78 +72,90 @@ func cutByBatch(left, own, whole time.Duration) bool {
 	return left < full-min(maxCutSlack, max(full, 0)/10)
 }
 
-type policy struct {
+// batchPolicy is how one batch's jobs are run.
+type batchPolicy struct {
 	tries   int
-	backoff int
-	job     time.Duration
-	cutoff  time.Time
-	end     time.Time
-	whole   time.Duration
+	backoff time.Duration
+	// jobLimit is how long each job may run.
+	jobLimit time.Duration
+	// cutoff is when the batch stops starting jobs and stops running ones.
+	cutoff time.Time
+	// invocationEnd is when the platform ends the invocation.
+	invocationEnd time.Time
+	// batchTime is from the batch's arrival to its cutoff.
+	batchTime time.Duration
 }
 
-func (o *options) runBatch(ctx context.Context, records []json.RawMessage, rawOptions json.RawMessage, received time.Time) []queueOutcome {
+// runBatch runs the batch; answered is false when the process is ending and
+// nothing may be answered.
+func (c *handlerConfig) runBatch(ctx context.Context, records []json.RawMessage, rawOptions json.RawMessage, received time.Time) (outcomes []queueOutcome, answered bool) {
 	var opts map[string]json.RawMessage
 	_ = json.Unmarshal(rawOptions, &opts)
 
 	timeout := positiveInt(opts["timeout"], 60)
-	p := policy{
-		tries:   positiveInt(opts["tries"], 1),
-		backoff: min(nonNegativeInt(opts["backoff"], 0), maxReleaseDelay),
-		job:     jobTime(timeout),
+	p := batchPolicy{
+		tries:    positiveInt(opts["tries"], 1),
+		backoff:  min(time.Duration(nonNegativeInt(opts["backoff"], 0))*time.Second, maxReleaseDelay),
+		jobLimit: jobTime(timeout),
 	}
 	if deadlineMs := positiveInt(opts["deadline_ms"], 0); deadlineMs > 0 {
 		deadline := time.UnixMilli(int64(deadlineMs))
-		p.cutoff = deadline.Add(-min(margin, max(deadline.Sub(received), 0)/2))
-		p.end = deadline
+		p.cutoff = deadline.Add(-min(answerMargin, max(deadline.Sub(received), 0)/2))
+		p.invocationEnd = deadline
 	} else {
-		p.cutoff = received.Add(p.job)
-		p.end = received.Add(time.Duration(timeout) * time.Second)
+		p.cutoff = received.Add(p.jobLimit)
+		p.invocationEnd = received.Add(time.Duration(timeout) * time.Second)
 	}
-	p.whole = p.cutoff.Sub(received)
+	p.batchTime = p.cutoff.Sub(received)
 
-	outcomes := make([]queueOutcome, 0, len(records))
+	outcomes = make([]queueOutcome, 0, len(records))
 	for _, record := range records {
-		outcomes = append(outcomes, o.runOne(ctx, record, p))
+		outcome, ok := c.runOne(ctx, record, p)
+		if !ok {
+			return nil, false
+		}
+		outcomes = append(outcomes, outcome)
 	}
-	return outcomes
+	return outcomes, true
 }
 
-func (o *options) runOne(ctx context.Context, raw json.RawMessage, p policy) queueOutcome {
+func (c *handlerConfig) runOne(ctx context.Context, raw json.RawMessage, p batchPolicy) (queueOutcome, bool) {
 	var record map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &record)
-	messageID := text(record["message_id"])
+	messageID := jsonString(record["message_id"])
 	attempts := positiveInt(record["attempts"], 1)
-	log := o.log()
+	log := c.logger.With("message_id", messageID)
 
 	msg, err := decodeMessage(record["body"])
 	if err != nil {
-		log.ErrorContext(ctx, fmt.Sprintf("Message %s is not a job: %s", messageID, err))
-		return failed(messageID, attempts, "unreadable message: "+err.Error())
+		log.ErrorContext(ctx, "A delivered message is not a job", "reason", err.Error())
+		return failed(messageID, attempts, "unreadable message: "+err.Error()), true
 	}
-	fn, ok := o.jobs.handler(msg.Job)
+	log = log.With("job", msg.Job, "job_id", msg.ID)
+	fn, ok := c.jobs.handler(msg.Job)
 	if !ok {
-		log.ErrorContext(ctx, fmt.Sprintf("Message %s names job %s, which is not defined", messageID, msg.Job))
-		return failed(messageID, attempts, fmt.Sprintf("job %q is not defined", msg.Job))
+		log.ErrorContext(ctx, "A delivered message names a job that is not defined")
+		return failed(messageID, attempts, fmt.Sprintf("job %q is not defined", msg.Job)), true
 	}
 	if attempts > p.tries {
-		return failed(messageID, attempts, fmt.Sprintf("delivered %d times, more than the %d tries allowed", attempts, p.tries))
+		return failed(messageID, attempts, fmt.Sprintf("delivered %d times, more than the %d tries allowed", attempts, p.tries)), true
 	}
 
 	started := time.Now()
 	left := p.cutoff.Sub(started)
 	if left <= 0 {
-		return releasedForTime(messageID, attempts, "not started: the batch's time ran out")
+		return releasedForTime(messageID, attempts, "not started: the batch's time ran out"), true
 	}
-	cut := cutByBatch(left, p.job, p.whole)
-	limit := min(left, p.job)
+	cut := cutByBatch(left, p.jobLimit, p.batchTime)
+	limit := min(left, p.jobLimit)
 	stopAt := started.Add(limit)
-	label := fmt.Sprintf("Job %s [%s]", msg.Job, msg.ID)
 
 	jobCtx, cancel := context.WithDeadline(ctx, stopAt)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- runHandler(jobCtx, fn, Job{ID: msg.ID, Name: msg.Job, Attempts: attempts, Payload: msg.Payload})
+		job := Job{ID: msg.ID, Name: msg.Job, Attempts: attempts, Payload: msg.Payload}
+		done <- callRecovered(func() error { return fn(jobCtx, job) })
 	}()
 
 	var jobErr error
@@ -151,47 +167,39 @@ func (o *options) runOne(ctx context.Context, raw json.RawMessage, p policy) que
 		timedOut = time.Now().After(stopAt)
 	case <-jobCtx.Done():
 		timedOut = true
-		wait := max(0, min(grace, time.Until(p.end)/2))
+		grace := max(0, min(stopGrace, time.Until(p.invocationEnd)/2))
 		select {
 		case jobErr = <-done:
-		case <-time.After(wait):
-			log.Log(ctx, LevelCritical, fmt.Sprintf("%s is still running %dms past its time limit; it is abandoned and its message is not acknowledged", label, wait.Milliseconds()))
+		case <-time.After(grace):
+			log.Log(ctx, LevelCritical, "A job is still running past its time limit; ending the process so the platform delivers the batch again",
+				"over_ms", grace.Milliseconds())
+			c.exit()
+			return queueOutcome{}, false
 		}
 	}
 
 	if !timedOut {
 		if jobErr == nil {
-			return deleted(messageID, attempts)
+			return deleted(messageID, attempts), true
 		}
-		log.ErrorContext(ctx, label+" failed", ExceptionKey, jobErr)
-		return o.retryOrFail(messageID, attempts, p, jobErr.Error())
+		log.ErrorContext(ctx, "A job failed", ExceptionKey, jobErr)
+		return retryOrFail(messageID, attempts, p, jobErr.Error()), true
 	}
-	if jobErr != nil && jobErr != context.DeadlineExceeded {
-		log.ErrorContext(ctx, label+" failed after it ran out of time", ExceptionKey, jobErr)
+	if jobErr != nil && !errors.Is(jobErr, context.DeadlineExceeded) {
+		log.ErrorContext(ctx, "A job failed after it ran out of time", ExceptionKey, jobErr)
 	}
 	if cut {
-		log.WarnContext(ctx, label+" was stopped at the batch's deadline; it runs again in a later delivery")
-		return releasedForTime(messageID, attempts, "stopped at the batch's deadline")
+		log.WarnContext(ctx, "A job was stopped at the batch's deadline; it runs again in a later delivery")
+		return releasedForTime(messageID, attempts, "stopped at the batch's deadline"), true
 	}
-	return o.retryOrFail(messageID, attempts, p, fmt.Sprintf("%s ran past its %s time limit", label, limit.Round(time.Second)))
+	return retryOrFail(messageID, attempts, p, fmt.Sprintf("job %s [%s] ran past its %s time limit", msg.Job, msg.ID, limit.Round(time.Second))), true
 }
 
-func (o *options) retryOrFail(messageID string, attempts int, p policy, reason string) queueOutcome {
+func retryOrFail(messageID string, attempts int, p batchPolicy, reason string) queueOutcome {
 	if attempts < p.tries {
-		return released(messageID, attempts, p.backoff, reason)
+		return released(messageID, attempts, int(p.backoff/time.Second), reason)
 	}
 	return failed(messageID, attempts, reason)
-}
-
-// runHandler runs fn, turning a panic into an error: a panic in a job's
-// goroutine would otherwise end the whole process.
-func runHandler(ctx context.Context, fn JobFunc, job Job) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fmt.Errorf("panic: %v", v)
-		}
-	}()
-	return fn(ctx, job)
 }
 
 // positiveInt reads a JSON whole number above zero, or def.
@@ -228,9 +236,9 @@ func wholeNumber(raw json.RawMessage) (int, bool) {
 	return int(i), true
 }
 
-// text is a JSON string's value, or the JSON as written for anything else
-// ("" when absent or null).
-func text(raw json.RawMessage) string {
+// jsonString is a JSON string's value, or the JSON as written for any other
+// value ("" when absent or null).
+func jsonString(raw json.RawMessage) string {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
 		return s

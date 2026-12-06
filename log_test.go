@@ -173,3 +173,56 @@ func TestLogHandlerWritesJSONOnThePlatformOnly(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceAttrIsCalledForTheBuiltInsToo(t *testing.T) {
+	var buf bytes.Buffer
+	replace := func(groups []string, a slog.Attr) slog.Attr {
+		switch {
+		case groups == nil && a.Key == slog.TimeKey:
+			return slog.Attr{}
+		case groups == nil && a.Key == slog.LevelKey:
+			return slog.Any(slog.LevelKey, LevelCritical)
+		case groups == nil && a.Key == slog.MessageKey:
+			return slog.String(slog.MessageKey, "[redacted]")
+		case a.Key == "password":
+			return slog.String("password", "***")
+		}
+		return a
+	}
+	slog.New(NewLogHandler(&buf, &slog.HandlerOptions{ReplaceAttr: replace})).Info("secret 1234", "password", "hunter2")
+	r := records(t, &buf)[0]
+	if _, ok := r["datetime"]; ok || r["level_name"] != "CRITICAL" || r["message"] != "[redacted]" || r["context"].(map[string]any)["password"] != "***" {
+		t.Fatalf("record %v", r)
+	}
+}
+
+func TestARecoveredPanicCarriesItsStack(t *testing.T) {
+	var buf bytes.Buffer
+	err := callRecovered(func() error { panicsHere(); return nil })
+	slog.New(NewLogHandler(&buf, nil)).Error("A job failed", ExceptionKey, err)
+	ex := records(t, &buf)[0]["context"].(map[string]any)["exception"].(map[string]any)
+	file, _ := ex["file"].(string)
+	trace, _ := ex["trace"].([]any)
+	if ex["message"] != "panic: boom" || !strings.Contains(file, "log_test.go:") || len(trace) == 0 {
+		t.Fatalf("exception %v", ex)
+	}
+	for _, frame := range trace {
+		if !regexp.MustCompile(`^\S+\.(go|s):\d+$`).MatchString(frame.(string)) {
+			t.Fatalf("frame %q is not path:line", frame)
+		}
+	}
+}
+
+func panicsHere() { panic("boom") }
+
+func TestTheBridgesOwnRecordsAreJSONOnThePlatformByDefault(t *testing.T) {
+	onPlatform(t)
+	t.Setenv("SKE_LOG_FORMAT", "")
+	if _, ok := bridgeLogger(nil).Handler().(*logHandler); !ok {
+		t.Fatal("not the JSON handler on the platform")
+	}
+	offPlatform(t)
+	if _, ok := bridgeLogger(nil).Handler().(*logHandler); ok {
+		t.Fatal("JSON off the platform")
+	}
+}

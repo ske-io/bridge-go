@@ -31,26 +31,22 @@ const defaultMaintenancePage = `<!doctype html><html lang="en"><head><meta chars
 	`<body><h1>Service Unavailable</h1>` +
 	`<p>This site is down for maintenance. Please try again shortly.</p></body></html>`
 
-// maintenancePageFiles is where the app's own page is looked for, from the
-// working directory, in order.
-var maintenancePageFiles = []string{"views/503.html", "public/503.html"}
-
 // WithMaintenancePage names the file holding the app's maintenance page, in
 // place of views/503.html then public/503.html from the working directory.
-func WithMaintenancePage(path string) Option {
-	return func(o *options) { o.pageFile = path; o.pageFunc = nil }
+func WithMaintenancePage(path string) PageOption {
+	return pageOption{file: path}
 }
 
 // WithMaintenancePageFunc renders the maintenance page for a request, for a
 // page made from a template. An error falls back to the minimal page.
-func WithMaintenancePageFunc(render func(*http.Request) ([]byte, error)) Option {
-	return func(o *options) { o.pageFunc = render; o.pageFile = "" }
+func WithMaintenancePageFunc(render func(*http.Request) ([]byte, error)) PageOption {
+	return pageOption{render: render}
 }
 
 // MaintenanceActive reports whether the platform has this environment in
 // maintenance mode.
 func MaintenanceActive() bool {
-	return OnPlatform() && getenv("MAINTENANCE_MODE") == "true"
+	return OnPlatform() && os.Getenv("MAINTENANCE_MODE") == "true"
 }
 
 // Maintenance is middleware answering visitor requests 503 Service
@@ -70,21 +66,22 @@ func MaintenanceActive() bool {
 //     ske_maintenance cookie (HttpOnly, SameSite=Lax, Secure over HTTPS)
 //     and redirects to /; the cookie lets that browser in for 12 hours. It
 //     is signed with the secret, so changing the secret ends it.
-func Maintenance(opts ...Option) func(http.Handler) http.Handler {
-	o := newOptions(opts)
-	return func(next http.Handler) http.Handler {
-		if !MaintenanceActive() {
-			return next
-		}
-		m := &maintenance{o: o, secret: getenv("MAINTENANCE_MODE_SECRET"), token: getenv("SKE_MAINTENANCE_BYPASS_TOKEN")}
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			m.serve(w, r, next)
-		})
+func Maintenance(opts ...MaintenanceOption) func(http.Handler) http.Handler {
+	return newMaintenanceConfig(opts).middleware
+}
+
+func (c *maintenanceConfig) middleware(next http.Handler) http.Handler {
+	if !MaintenanceActive() {
+		return next
 	}
+	m := &maintenance{c: c, secret: os.Getenv("MAINTENANCE_MODE_SECRET"), token: os.Getenv("SKE_MAINTENANCE_BYPASS_TOKEN")}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.serve(w, r, next)
+	})
 }
 
 type maintenance struct {
-	o      *options
+	c      *maintenanceConfig
 	secret string
 	token  string
 
@@ -98,14 +95,14 @@ func (m *maintenance) serve(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 	if m.token != "" {
-		if values := r.Header.Values(bypassHeader); len(values) == 1 && safeEqual(values[0], m.token) {
+		if value, ok := singleHeader(r, bypassHeader); ok && safeEqual(value, m.token) {
 			next.ServeHTTP(w, r)
 			return
 		}
 	}
 	if m.secret != "" {
 		if safeEqual(strings.Trim(r.URL.Path, "/"), m.secret) {
-			secure := forwardedClient(r).Protocol == "https" || r.TLS != nil
+			secure := clientOf(r).Protocol == "https" || r.TLS != nil
 			http.SetCookie(w, m.cookie(secure))
 			w.Header().Set("Cache-Control", "no-store")
 			http.Redirect(w, r, "/", http.StatusFound)
@@ -132,20 +129,21 @@ func (m *maintenance) serve(w http.ResponseWriter, r *http.Request, next http.Ha
 // pageFor is the page for r: rendered, or the app's file read once (it is
 // fixed per deploy), or the minimal page.
 func (m *maintenance) pageFor(r *http.Request) []byte {
-	if m.o.pageFunc != nil {
-		page, err := m.o.pageFunc(r)
+	if m.c.pageFunc != nil {
+		page, err := m.c.pageFunc(r)
 		if err == nil && page != nil {
 			return page
 		}
 		if err != nil {
-			m.o.log().ErrorContext(r.Context(), "The maintenance page could not be rendered", ExceptionKey, err)
+			m.c.logger.ErrorContext(r.Context(), "The maintenance page could not be rendered", ExceptionKey, err)
 		}
 		return []byte(defaultMaintenancePage)
 	}
 	m.pageOnce.Do(func() {
-		files := maintenancePageFiles
-		if m.o.pageFile != "" {
-			files = []string{m.o.pageFile}
+		// The app's own page, from the working directory.
+		files := []string{"views/503.html", "public/503.html"}
+		if m.c.pageFile != "" {
+			files = []string{m.c.pageFile}
 		}
 		for _, f := range files {
 			if b, err := os.ReadFile(f); err == nil {

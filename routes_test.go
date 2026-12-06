@@ -2,35 +2,28 @@ package bridge
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
 func TestHealthAnswersOKForGetAndHeadOnly(t *testing.T) {
-	for _, platform := range []bool{true, false} {
-		if platform {
-			onPlatform(t)
-		} else {
-			offPlatform(t)
-		}
-		h := Handler()
+	onPlatform(t)
+	h := Handler()
 
-		res, body := do(t, h, http.MethodGet, "/__ske/health", "", nil)
-		if res.StatusCode != 200 || body != `{"status":"ok"}` {
-			t.Fatalf("platform=%v GET: %d %q", platform, res.StatusCode, body)
-		}
-		if ct := res.Header.Get("Content-Type"); ct != "application/json" {
-			t.Fatalf("content type %q", ct)
-		}
-
-		res, body = do(t, h, http.MethodHead, "/__ske/health", "", nil)
-		if res.StatusCode != 200 || body != "" {
-			t.Fatalf("HEAD: %d %q", res.StatusCode, body)
-		}
-
-		res, _ = do(t, h, http.MethodPost, "/__ske/health", "", nil)
-		if res.StatusCode != http.StatusMethodNotAllowed {
-			t.Fatalf("POST: %d", res.StatusCode)
-		}
+	res, body := do(t, h, http.MethodGet, "/__ske/health", "", nil)
+	if res.StatusCode != 200 || body != `{"status":"ok"}` {
+		t.Fatalf("GET: %d %q", res.StatusCode, body)
+	}
+	if ct := res.Header.Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("content type %q", ct)
+	}
+	res, body = do(t, h, http.MethodHead, "/__ske/health", "", nil)
+	if res.StatusCode != 200 || body != "" {
+		t.Fatalf("HEAD: %d %q", res.StatusCode, body)
+	}
+	res, _ = do(t, h, http.MethodPost, "/__ske/health", "", nil)
+	if res.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("POST: %d", res.StatusCode)
 	}
 }
 
@@ -69,10 +62,21 @@ func TestQueueAnswersOnlyThePlatformsOwnRequests(t *testing.T) {
 	}
 }
 
-func TestQueueIsClosedOffThePlatform(t *testing.T) {
+func TestHandlerOffThePlatformAnswersHealthAndNoQueue(t *testing.T) {
 	offPlatform(t)
-	res, _ := do(t, Handler(WithJobs(NewJobs())), "POST", "/__ske/queue", `{"records":[]}`, internal)
-	if res.StatusCode != 404 {
+	h := Handler(WithJobs(NewJobs()))
+	if res, _ := do(t, h, "POST", "/__ske/queue", `{"records":[]}`, internal); res.StatusCode != 404 {
+		t.Fatalf("queue %d", res.StatusCode)
+	}
+	if res, body := do(t, h, "GET", "/__ske/health", "", nil); res.StatusCode != 200 || !strings.Contains(body, `"ok"`) {
+		t.Fatalf("health %d %q", res.StatusCode, body)
+	}
+}
+
+func TestQueueRefusesABodyLargerThanABatchCanBe(t *testing.T) {
+	onPlatform(t)
+	body := `{"records":[],"pad":"` + strings.Repeat("x", maxBatchBytes) + `"}`
+	if res, _ := do(t, Handler(WithJobs(NewJobs())), "POST", "/__ske/queue", body, internal); res.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status %d", res.StatusCode)
 	}
 }
@@ -116,8 +120,11 @@ func TestWrapOffThePlatformLeavesTheAppItsRoutes(t *testing.T) {
 	offPlatform(t)
 	var s seen
 	h := Wrap(app(&s))
-	if _, body := do(t, h, "GET", "/__ske/health", "", nil); body != "app" {
-		t.Fatalf("health %q", body)
+	if res, body := do(t, h, "GET", "/__ske/health", "", nil); res.StatusCode != 200 || !strings.Contains(body, `"ok"`) {
+		t.Fatalf("health %d %q", res.StatusCode, body)
+	}
+	if res, body := do(t, h, "POST", "/__ske/queue", `{"records":[]}`, internal); res.StatusCode != 404 || body == "app" {
+		t.Fatalf("queue %d %q", res.StatusCode, body)
 	}
 	if res, body := do(t, h, "GET", "/", "", map[string]string{"X-Forwarded-For": "203.0.113.9"}); body != "app" || s.hasClient || res.StatusCode != 200 {
 		t.Fatalf("app %d %+v", res.StatusCode, s)

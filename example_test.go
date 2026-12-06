@@ -6,13 +6,15 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/smtp"
 	"os"
 
 	"go.ske.io/bridge"
 )
 
-// Mount the platform's routes on a net/http mux, and wrap the mux with the
-// middleware. The routes stay outside any middleware of the app's own.
+// Mount the platform's routes on a net/http mux, and wrap the app's routes
+// with the middleware. The platform's routes stay outside any middleware of
+// the app's own.
 func Example() {
 	slog.SetDefault(slog.New(bridge.LogHandler(nil)))
 
@@ -28,7 +30,7 @@ func Example() {
 
 	app := http.NewServeMux()
 	app.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "hello")
+		fmt.Fprint(w, "hello")
 	})
 
 	root := http.NewServeMux()
@@ -37,20 +39,20 @@ func Example() {
 
 	// http.ListenAndServe(":"+os.Getenv("PORT"), root)
 	rec := httptest.NewRecorder()
-	root.ServeHTTP(rec, httptest.NewRequest("GET", "/__ske/health", nil))
+	root.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
 	fmt.Println(rec.Code, rec.Body.String())
-	// Output: 200 {"status":"ok"}
+	// Output: 200 hello
 }
 
-// With a router that mounts sub-handlers (chi's r.Mount, for one), mount the
-// bridge's handler at the prefix the same way. Here ServeMux's method and
-// wildcard patterns stand in for the router.
+// A router that mounts sub-handlers takes the bridge's handler at the
+// prefix the same way. Here ServeMux's method and wildcard patterns stand in
+// for such a router.
 func Example_router() {
 	r := http.NewServeMux()
 	r.HandleFunc("GET /users/{id}", func(w http.ResponseWriter, req *http.Request) {
 		fmt.Fprintf(w, "user %s", req.PathValue("id"))
 	})
-	r.Handle("/__ske/", bridge.Handler()) // chi: r.Mount("/__ske", bridge.Handler())
+	r.Handle(bridge.Prefix, bridge.Handler())
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest("GET", "/users/7", nil))
@@ -58,12 +60,12 @@ func Example_router() {
 	// Output: user 7
 }
 
-// Wrap does the mounting and the middleware in one call.
+// Wrap puts the bridge in front of the whole router: its routes are
+// answered before any of the router's global middleware runs.
 func ExampleWrap() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "hello") })
-	handler := bridge.Wrap(mux)
-	_ = http.ListenAndServe(":"+os.Getenv("PORT"), handler)
+	router := http.NewServeMux()
+	router.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "hello") })
+	_ = http.ListenAndServe(":"+os.Getenv("PORT"), bridge.Wrap(router))
 }
 
 // The scheduler command is the app's own: the environment's scheduler
@@ -98,6 +100,6 @@ func ExampleJobs_Dispatch() {
 func ExampleMailTransport() {
 	if m, ok := bridge.MailTransport(); ok {
 		msg := []byte("Subject: Welcome\r\n\r\nHello!\r\n")
-		_ = m.Send(context.Background(), "app@example.com", []string{"user@example.com"}, msg)
+		_ = smtp.SendMail(m.Addr(), m.Auth(), "app@example.com", []string{"user@example.com"}, msg)
 	}
 }

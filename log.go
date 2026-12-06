@@ -74,7 +74,7 @@ func LevelName(level slog.Level) string {
 //
 //	slog.SetDefault(slog.New(bridge.LogHandler(nil)))
 func LogHandler(opts *slog.HandlerOptions) slog.Handler {
-	if OnPlatform() && !strings.EqualFold(getenv("SKE_LOG_FORMAT"), "plain") {
+	if OnPlatform() && !strings.EqualFold(os.Getenv("SKE_LOG_FORMAT"), "plain") {
 		return NewLogHandler(os.Stderr, opts)
 	}
 	return slog.NewTextHandler(os.Stderr, opts)
@@ -82,13 +82,19 @@ func LogHandler(opts *slog.HandlerOptions) slog.Handler {
 
 // NewLogHandler returns a handler writing each record to w as one JSON line
 // in the platform's format, whether on the platform or not. opts may be nil;
-// its Level and ReplaceAttr are honoured, and the source is always recorded
-// for an error as its exception's file.
+// its Level is honoured, and ReplaceAttr is called as slog's own handlers
+// call it: for every attribute, and for the built-in time, level and
+// message under slog.TimeKey, slog.LevelKey and slog.MessageKey (groups
+// nil). A replaced built-in is written in its envelope field; a removed time
+// leaves datetime out, while a removed message is written empty and a
+// removed level keeps the record's, as the envelope needs both. AddSource
+// is not used: the source is written as an exception's file.
 //
 // The first attribute whose value is an error becomes context.exception:
 // its class (the error's type), message, file (where it was logged, as
-// path:line), trace (empty: Go errors carry no stack) and previous, the
-// error it wraps.
+// path:line), trace and previous, the error it wraps. A Go error carries no
+// stack, so trace is empty, except for a panic the bridge recovered: then
+// file is where it panicked and trace the calls that led there.
 func NewLogHandler(w io.Writer, opts *slog.HandlerOptions) slog.Handler {
 	h := &logHandler{w: w, mu: &sync.Mutex{}}
 	if opts != nil {
@@ -169,12 +175,34 @@ func (h *logHandler) Handle(ctx context.Context, r slog.Record) error {
 	if t.IsZero() {
 		t = time.Now()
 	}
+	message, levelName, datetime := r.Message, LevelName(r.Level), formatDatetime(t)
+	if replace := h.opts.ReplaceAttr; replace != nil {
+		if a := replace(nil, slog.Time(slog.TimeKey, t)); a.Key == "" {
+			datetime = ""
+		} else if v := a.Value.Resolve(); v.Kind() == slog.KindTime {
+			datetime = formatDatetime(v.Time())
+		} else {
+			datetime = v.String()
+		}
+		if a := replace(nil, slog.Any(slog.LevelKey, r.Level)); a.Key != "" {
+			if level, ok := a.Value.Resolve().Any().(slog.Level); ok {
+				levelName = LevelName(level)
+			} else {
+				levelName = a.Value.Resolve().String()
+			}
+		}
+		if a := replace(nil, slog.String(slog.MessageKey, r.Message)); a.Key != "" {
+			message = a.Value.Resolve().String()
+		} else {
+			message = ""
+		}
+	}
 	line, err := marshal(envelope{
-		Message:   r.Message,
-		LevelName: LevelName(r.Level),
+		Message:   message,
+		LevelName: levelName,
 		Context:   b.context,
 		Channel:   channel,
-		Datetime:  t.UTC().Format("2006-01-02T15:04:05.000") + "+00:00",
+		Datetime:  datetime,
 		Extra:     map[string]any{},
 	})
 	if err != nil {
@@ -191,8 +219,14 @@ type envelope struct {
 	LevelName string         `json:"level_name"`
 	Context   map[string]any `json:"context"`
 	Channel   string         `json:"channel"`
-	Datetime  string         `json:"datetime"`
+	Datetime  string         `json:"datetime,omitempty"`
 	Extra     map[string]any `json:"extra"`
+}
+
+// formatDatetime is t in UTC, to the millisecond, with its offset written
+// out.
+func formatDatetime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000") + "+00:00"
 }
 
 // marshal encodes v as one line, leaving <, > and & as they are.
@@ -255,7 +289,7 @@ func (b *recordBuilder) add(groups []string, a slog.Attr) {
 		}
 		return
 	}
-	target[a.Key] = value(a.Value)
+	target[a.Key] = jsonValue(a.Value)
 }
 
 // file is where the record was logged, as path:line.
@@ -270,8 +304,8 @@ func (b *recordBuilder) file() string {
 	return frame.File + ":" + strconv.Itoa(frame.Line)
 }
 
-// value is an attribute's value as JSON can carry it.
-func value(v slog.Value) any {
+// jsonValue is an attribute's value as JSON can carry it.
+func jsonValue(v slog.Value) any {
 	switch v.Kind() {
 	case slog.KindTime:
 		return v.Time().Format(time.RFC3339Nano)
@@ -301,6 +335,9 @@ type exception struct {
 
 func exceptionRecord(err error, file string, depth int) *exception {
 	e := &exception{Class: fmt.Sprintf("%T", err), Message: err.Error(), Trace: []string{}}
+	if p, ok := err.(*panicError); ok && len(p.frames) > 0 {
+		file, e.Trace = p.frames[0], p.frames[1:]
+	}
 	if file != "" {
 		e.File = &file
 	}

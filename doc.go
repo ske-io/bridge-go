@@ -4,9 +4,10 @@
 // when the platform's scheduler asks.
 //
 // Everything is inert off the platform (when neither SKE_PROJECT_TYPE nor
-// SKE_ENVIRONMENT is set): the middleware returns the application's handler
-// unchanged, logs stay plain text, [MailTransport] reports no service and
-// [Jobs.Dispatch] runs jobs in this process. The package is safe to use
+// SKE_ENVIRONMENT is set): [Handler] answers nothing, the middleware and
+// [Wrap] return the application's handler unchanged, logs stay plain
+// text, [MailTransport] reports no service and [Jobs.Dispatch] runs jobs in
+// this process. The package is safe to use
 // unconditionally.
 //
 // The pieces, each usable alone:

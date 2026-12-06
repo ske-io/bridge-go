@@ -3,7 +3,6 @@ package bridge
 import (
 	"encoding/json"
 	"errors"
-	"regexp"
 )
 
 // message is the body of one queued job, UTF-8 JSON:
@@ -19,7 +18,27 @@ type message struct {
 	ID      string          `json:"id"`
 }
 
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+// isUUID reports whether s is a UUID in its canonical text form, any
+// version, either case.
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // decodeMessage reads the message a delivered body holds, or says why it
 // holds none.
@@ -41,7 +60,7 @@ func decodeMessage(body json.RawMessage) (message, error) {
 		return message{}, errors.New(`"payload" is missing`)
 	}
 	m.Payload = payload
-	if err := json.Unmarshal(fields["id"], &m.ID); err != nil || !uuidPattern.MatchString(m.ID) {
+	if err := json.Unmarshal(fields["id"], &m.ID); err != nil || !isUUID(m.ID) {
 		return message{}, errors.New(`"id" is not a UUID`)
 	}
 	return m, nil

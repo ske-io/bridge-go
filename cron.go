@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,17 +26,17 @@ import (
 // and runs once a minute here.
 
 type cron struct {
-	minutes, hours, days, months, weekdays set
+	minutes, hours, days, months, weekdays valueSet
 	daysRestricted, weekdaysRestricted     bool
 	secondLevel                            bool
 }
 
-// set is the values a field matches, as bits.
-type set uint64
+// valueSet is the values a field matches, one bit each.
+type valueSet uint64
 
-func (s set) has(n int) bool { return s&(1<<uint(n)) != 0 }
+func (s valueSet) has(n int) bool { return s&(1<<uint(n)) != 0 }
 
-func (s set) size() int {
+func (s valueSet) size() int {
 	n := 0
 	for ; s != 0; s &= s - 1 {
 		n++
@@ -45,32 +44,40 @@ func (s set) size() int {
 	return n
 }
 
-var cronShorthands = map[string]string{
-	"@yearly":   "0 0 1 1 *",
-	"@annually": "0 0 1 1 *",
-	"@monthly":  "0 0 1 * *",
-	"@weekly":   "0 0 * * 0",
-	"@daily":    "0 0 * * *",
-	"@midnight": "0 0 * * *",
-	"@hourly":   "0 * * * *",
-	"@minutely": "* * * * *",
-	"@secondly": "* * * * * *",
-	"@weekdays": "0 0 * * 1-5",
-	"@weekends": "0 0 * * 0,6",
+// expandShorthand is the five or six fields a shorthand stands for, or the
+// expression itself.
+func expandShorthand(expression string) string {
+	switch strings.ToLower(expression) {
+	case "@yearly", "@annually":
+		return "0 0 1 1 *"
+	case "@monthly":
+		return "0 0 1 * *"
+	case "@weekly":
+		return "0 0 * * 0"
+	case "@daily", "@midnight":
+		return "0 0 * * *"
+	case "@hourly":
+		return "0 * * * *"
+	case "@minutely":
+		return "* * * * *"
+	case "@secondly":
+		return "* * * * * *"
+	case "@weekdays":
+		return "0 0 * * 1-5"
+	case "@weekends":
+		return "0 0 * * 0,6"
+	}
+	return expression
 }
 
-var (
-	monthNames   = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
-	weekdayNames = []string{"sun", "mon", "tue", "wed", "thu", "fri", "sat"}
-	cronPart     = regexp.MustCompile(`^(\*|\?|[^-/]+)(?:-([^/]+))?(?:/(\d+))?$`)
+// The names a month or day field takes, three letters each, in order.
+const (
+	monthNames   = "janfebmaraprmayjunjulaugsepoctnovdec"
+	weekdayNames = "sunmontuewedthufrisat"
 )
 
 func parseCron(expression string) (cron, error) {
-	source := strings.TrimSpace(expression)
-	if expanded, ok := cronShorthands[strings.ToLower(source)]; ok {
-		source = expanded
-	}
-	fields := strings.Fields(source)
+	fields := strings.Fields(expandShorthand(strings.TrimSpace(expression)))
 	if len(fields) != 5 && len(fields) != 6 {
 		return cron{}, fmt.Errorf("%q is not a cron expression: it needs 5 fields, or 6 with seconds first", expression)
 	}
@@ -80,18 +87,18 @@ func parseCron(expression string) (cron, error) {
 
 	var c cron
 	var err error
-	field := func(text string, low, high int, names []string, nameBase int) set {
+	field := func(text string, low, high int, names string, nameBase int) valueSet {
 		if err != nil {
 			return 0
 		}
-		var s set
+		var s valueSet
 		s, err = parseField(text, low, high, names, nameBase, expression)
 		return s
 	}
-	seconds := field(fields[0], 0, 59, nil, 0)
-	c.minutes = field(fields[1], 0, 59, nil, 0)
-	c.hours = field(fields[2], 0, 23, nil, 0)
-	c.days = field(fields[3], 1, 31, nil, 0)
+	seconds := field(fields[0], 0, 59, "", 0)
+	c.minutes = field(fields[1], 0, 59, "", 0)
+	c.hours = field(fields[2], 0, 23, "", 0)
+	c.days = field(fields[3], 1, 31, "", 0)
 	c.months = field(fields[4], 1, 12, monthNames, 1)
 	c.weekdays = field(fields[5], 0, 7, weekdayNames, 0)
 	if err != nil {
@@ -120,33 +127,40 @@ func (c cron) due(t time.Time, loc *time.Location) bool {
 	return day && weekday
 }
 
-func parseField(field string, low, high int, names []string, nameBase int, expression string) (set, error) {
+// parseField reads one field: a comma-separated list of parts, each `*` or
+// `?`, a value, or a range `a-b`, with an optional step `/n`.
+func parseField(field string, low, high int, names string, nameBase int, expression string) (valueSet, error) {
 	fail := func(why string) error {
 		return fmt.Errorf("%q is not a cron expression: %s", expression, why)
 	}
 	value := func(text string) (int, error) {
-		for i, name := range names {
-			if strings.EqualFold(text, name) {
-				return i + nameBase, nil
+		if len(text) == 3 {
+			for i := 0; i+3 <= len(names); i += 3 {
+				if strings.EqualFold(text, names[i:i+3]) {
+					return i/3 + nameBase, nil
+				}
 			}
 		}
+		if !allDigits(text) {
+			return 0, fail(fmt.Sprintf("%q is not a number", text))
+		}
 		n, err := strconv.Atoi(text)
-		if err != nil || n < 0 || strings.ContainsAny(text, "+-") {
+		if err != nil {
 			return 0, fail(fmt.Sprintf("%q is not a number", text))
 		}
 		return n, nil
 	}
 
-	var s set
+	var s valueSet
 	for _, part := range strings.Split(field, ",") {
-		m := cronPart.FindStringSubmatch(part)
-		if m == nil {
+		base, step, hasStep := strings.Cut(part, "/")
+		start, end, hasEnd := strings.Cut(base, "-")
+		if start == "" || (hasEnd && end == "") || (hasStep && !allDigits(step)) {
 			return 0, fail(fmt.Sprintf("%q cannot be read", part))
 		}
-		start, end, step := m[1], m[2], m[3]
 		var from, to int
 		if start == "*" || start == "?" {
-			if end != "" {
+			if hasEnd {
 				return 0, fail(fmt.Sprintf("%q cannot be read", part))
 			}
 			from, to = low, high
@@ -156,18 +170,18 @@ func parseField(field string, low, high int, names []string, nameBase int, expre
 				return 0, err
 			}
 			switch {
-			case end != "":
+			case hasEnd:
 				if to, err = value(end); err != nil {
 					return 0, err
 				}
-			case step != "":
+			case hasStep:
 				to = high
 			default:
 				to = from
 			}
 		}
 		every := 1
-		if step != "" {
+		if hasStep {
 			every, _ = strconv.Atoi(step)
 			if every == 0 {
 				return 0, fail(fmt.Sprintf("%q has a step of zero", part))
@@ -181,4 +195,16 @@ func parseField(field string, low, high int, names []string, nameBase int, expre
 		}
 	}
 	return s, nil
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }

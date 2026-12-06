@@ -4,7 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
+	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -95,8 +96,6 @@ func (s *Schedule) Add(name, expression string, task func(ctx context.Context) e
 // entries dispatched.
 const localJobsWait = time.Minute
 
-var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$`)
-
 // RunSchedule runs the entries of s due in this minute, one after the other
 // in this goroutine, each awaited, and returns an error naming every entry
 // that failed (a failing entry does not stop the others). The application
@@ -121,15 +120,15 @@ var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(?:\.\
 // [WithJobs], the run waits for those its entries dispatched (and those
 // they dispatch in turn), at most a minute, and a job that fails, finishes
 // late or would start after the wait fails the run.
-func RunSchedule(ctx context.Context, s *Schedule, opts ...Option) error {
+func RunSchedule(ctx context.Context, s *Schedule, opts ...RunScheduleOption) error {
 	if s == nil {
 		return errors.New("bridge: RunSchedule needs a schedule")
 	}
-	o := newOptions(opts)
-	log := o.log()
-	local := !OnPlatform() && o.jobs != nil && o.jobs.startLocal()
+	c := newScheduleConfig(opts)
+	log := c.logger
+	local := !OnPlatform() && c.jobs != nil && c.jobs.startLocal()
 
-	minute := scheduledMinute(ctx, o)
+	minute := scheduledMinute(ctx, log)
 	paused := MaintenanceActive()
 
 	s.mu.Lock()
@@ -145,66 +144,60 @@ func RunSchedule(ctx context.Context, s *Schedule, opts ...Option) error {
 		}
 		ranAny = true
 		if paused && !e.evenInMaintenance {
-			log.InfoContext(ctx, "Skipped "+e.name+": maintenance mode is on")
+			log.InfoContext(ctx, "Skipped a scheduled entry: maintenance mode is on", "entry", e.name)
 			continue
 		}
 		if e.cron.secondLevel {
 			secondLevel = append(secondLevel, fmt.Sprintf("%s (%s)", e.name, e.expression))
 		}
 		started := time.Now()
-		if err := runTask(ctx, e.task); err != nil {
-			log.ErrorContext(ctx, "Scheduled entry "+e.name+" failed", ExceptionKey, err)
-			failures = append(failures, fmt.Errorf("scheduled entry %s: %w", e.name, err))
+		if err := callRecovered(func() error { return e.task(ctx) }); err != nil {
+			log.ErrorContext(ctx, "A scheduled entry failed", "entry", e.name, ExceptionKey, err)
+			failures = append(failures, fmt.Errorf("bridge: scheduled entry %s: %w", e.name, err))
 			continue
 		}
-		log.InfoContext(ctx, fmt.Sprintf("Ran %s in %dms", e.name, time.Since(started).Milliseconds()))
+		log.InfoContext(ctx, "Ran a scheduled entry", "entry", e.name, "ms", time.Since(started).Milliseconds())
 	}
 
 	// One line for the run, however many entries: the same warning every
 	// minute for each would drown the log.
 	if len(secondLevel) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%d scheduled entries run more than once a minute, but the schedule runs once a minute; each ran once this minute: %s",
-			len(secondLevel), strings.Join(secondLevel, ", ")))
+		log.WarnContext(ctx, "Some scheduled entries run more than once a minute, but the schedule runs once a minute; each ran once this minute",
+			"entries", secondLevel)
 	}
 	if !ranAny {
 		log.DebugContext(ctx, "Nothing is due")
 	}
 
 	if local {
-		r := o.jobs.settleLocal(localJobsWait)
+		r := c.jobs.settleLocal(localJobsWait)
 		for _, job := range r.unfinished {
-			failures = append(failures, fmt.Errorf("job %s was not run: it was still pending %s after the schedule ran", job, localJobsWait))
+			failures = append(failures, fmt.Errorf("bridge: job %s was not run: it was still pending %s after the schedule ran", job, localJobsWait))
 		}
 		for _, job := range r.late {
-			failures = append(failures, fmt.Errorf("job %s finished after the %s wait for the schedule's jobs", job, localJobsWait))
+			failures = append(failures, fmt.Errorf("bridge: job %s finished after the %s wait for the schedule's jobs", job, localJobsWait))
 		}
 		for _, job := range r.failed {
-			failures = append(failures, fmt.Errorf("job %s dispatched by the schedule failed", job))
+			failures = append(failures, fmt.Errorf("bridge: job %s dispatched by the schedule failed", job))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-// scheduledMinute is the minute this run is for.
-func scheduledMinute(ctx context.Context, o *options) time.Time {
+// scheduledMinute is the minute this run is for: SKE_SCHEDULED_AT's, an
+// RFC 3339 time with an offset, else the clock's.
+func scheduledMinute(ctx context.Context, log *slog.Logger) time.Time {
 	at := time.Now()
-	if value := strings.TrimSpace(getenv("SKE_SCHEDULED_AT")); value != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, strings.Replace(strings.Replace(value, " ", "T", 1), "t", "T", 1))
-		if rfc3339.MatchString(value) && err == nil {
+	if value := strings.TrimSpace(os.Getenv("SKE_SCHEDULED_AT")); value != "" {
+		normalized := strings.ToUpper(value)
+		if len(normalized) > 10 && normalized[10] == ' ' {
+			normalized = normalized[:10] + "T" + normalized[11:]
+		}
+		if parsed, err := time.Parse(time.RFC3339Nano, normalized); err == nil {
 			at = parsed
 		} else {
-			o.log().WarnContext(ctx, fmt.Sprintf("SKE_SCHEDULED_AT %q is not an RFC 3339 time with an offset; using the clock", value))
+			log.WarnContext(ctx, "SKE_SCHEDULED_AT is not an RFC 3339 time with an offset; using the clock", "value", value)
 		}
 	}
 	return at.Truncate(time.Minute)
-}
-
-// runTask runs task, turning a panic into an error.
-func runTask(ctx context.Context, task func(context.Context) error) (err error) {
-	defer func() {
-		if v := recover(); v != nil {
-			err = fmt.Errorf("panic: %v", v)
-		}
-	}()
-	return task(ctx)
 }

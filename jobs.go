@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,7 @@ import (
 // SKE_QUEUE_SYNC=1 it runs it before Dispatch returns, for tests.
 type Jobs struct {
 	sender Sender
+	logger *slog.Logger
 
 	mu       sync.Mutex
 	handlers map[string]JobFunc
@@ -33,31 +36,35 @@ type Jobs struct {
 // ctx ends when the job runs out of time.
 type JobFunc func(ctx context.Context, job Job) error
 
-// Sender sends one job message to a queue: SQS on the platform. delay is in
-// seconds. Tests can pass their own with [WithSender].
+// Sender sends one job message to a queue, to be delivered after delay (a
+// whole number of seconds): SQS on the platform. Tests can pass their own
+// with [WithSender].
 type Sender interface {
-	SendMessage(ctx context.Context, queueURL, body string, delay int32) error
+	SendMessage(ctx context.Context, queueURL, body string, delay time.Duration) error
 }
-
-// JobsOption configures [NewJobs].
-type JobsOption func(*Jobs)
 
 // WithSender replaces the SQS sender Dispatch uses on the platform.
-func WithSender(s Sender) JobsOption {
-	return func(j *Jobs) { j.sender = s }
+func WithSender(s Sender) NewJobsOption {
+	return senderOption{s}
 }
 
-// NewJobs returns an empty set of jobs.
-func NewJobs(opts ...JobsOption) *Jobs {
+type senderOption struct{ sender Sender }
+
+func (o senderOption) applyJobs(j *Jobs) { j.sender = o.sender }
+
+// NewJobs returns an empty set of jobs. [WithLogger] sets where a job run
+// off the platform reports its failure.
+func NewJobs(opts ...NewJobsOption) *Jobs {
 	j := &Jobs{handlers: map[string]JobFunc{}}
 	for _, opt := range opts {
 		if opt != nil {
-			opt(j)
+			opt.applyJobs(j)
 		}
 	}
 	if j.sender == nil {
 		j.sender = &sqsSender{}
 	}
+	j.logger = bridgeLogger(j.logger)
 	return j
 }
 
@@ -156,15 +163,15 @@ func (j *Jobs) Dispatch(ctx context.Context, name string, payload any, opts ...D
 		if err != nil {
 			return "", err
 		}
-		if err := j.sender.SendMessage(ctx, url, string(body), int32(d.delay/time.Second)); err != nil {
+		if err := j.sender.SendMessage(ctx, url, string(body), d.delay); err != nil {
 			return "", fmt.Errorf("bridge: job %q could not be queued: %w", name, err)
 		}
 		return id, nil
 	}
 
 	job := Job{ID: id, Name: name, Attempts: 1, Payload: data}
-	if getenv("SKE_QUEUE_SYNC") == "1" {
-		return id, runHandler(ctx, fn, job)
+	if os.Getenv("SKE_QUEUE_SYNC") == "1" {
+		return id, callRecovered(func() error { return fn(ctx, job) })
 	}
 	j.runLocally(context.WithoutCancel(ctx), fn, job, d.delay)
 	return id, nil
@@ -174,13 +181,13 @@ func (j *Jobs) Dispatch(ctx context.Context, name string, payload any, opts ...D
 func queueName(requested string) (string, error) {
 	name := requested
 	if name == "" {
-		name = getenv("SQS_QUEUE")
+		name = os.Getenv("SQS_QUEUE")
 	}
 	if name == "" {
 		name = "default"
 	}
 	var known []string
-	for _, q := range strings.Split(getenv("SQS_QUEUES"), ",") {
+	for _, q := range strings.Split(os.Getenv("SQS_QUEUES"), ",") {
 		if q = strings.TrimSpace(q); q != "" {
 			known = append(known, q)
 		}
@@ -197,11 +204,11 @@ func queueName(requested string) (string, error) {
 }
 
 func queueURL(name string) (string, error) {
-	prefix := strings.TrimRight(getenv("SQS_PREFIX"), "/")
+	prefix := strings.TrimRight(os.Getenv("SQS_PREFIX"), "/")
 	if prefix == "" {
 		return "", errors.New("bridge: SQS_PREFIX is not set, so there is no queue to send the job to")
 	}
-	return prefix + "/" + name + getenv("SQS_SUFFIX"), nil
+	return prefix + "/" + name + os.Getenv("SQS_SUFFIX"), nil
 }
 
 // newUUID is a random (version 4) UUID.

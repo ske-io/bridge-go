@@ -152,29 +152,56 @@ func TestWithoutADeadlineTheBatchHasTheTimeoutBudgetFromArrival(t *testing.T) {
 	}
 }
 
-func TestAHandlerThatIgnoresCancellationIsAbandonedAfterTheGraceAndNotAcknowledged(t *testing.T) {
+// withExit replaces how the handler ends the process.
+type withExit func()
+
+func (o withExit) applyHandler(c *handlerConfig) { c.exit = o }
+
+func TestAHandlerStillRunningAfterTheGraceEndsTheProcessWithNothingAnswered(t *testing.T) {
 	onPlatform(t)
 	var logs syncBuffer
 	release := make(chan struct{})
 	defer close(release)
+	exited := make(chan struct{}, 1)
 
 	jobs := NewJobs()
-	define(t, jobs, "finishes", func(context.Context, Job) error { return nil })
+	finished := false
+	define(t, jobs, "finishes", func(context.Context, Job) error { finished = true; return nil })
 	define(t, jobs, "stuck", func(context.Context, Job) error { <-release; return nil })
-	h := Handler(WithJobs(jobs), WithLogger(slog.New(NewLogHandler(&logs, nil))))
+	define(t, jobs, "after", func(context.Context, Job) error { t.Error("a job ran after the process was ending"); return nil })
+	h := Handler(WithJobs(jobs), WithLogger(slog.New(NewLogHandler(&logs, nil))), withExit(func() { exited <- struct{}{} }))
 
 	started := time.Now()
-	res, raw := do(t, h, "POST", "/__ske/queue", batchBody([]map[string]any{rec("a", "finishes", 1, 1), rec("b", "stuck", 1, 1)}, map[string]any{"timeout": 2, "tries": 2, "backoff": 3, "deadline_ms": ms(time.Now().Add(time.Minute))}), internal)
+	body := batchBody([]map[string]any{rec("a", "finishes", 1, 1), rec("b", "stuck", 1, 1), rec("c", "after", 1, 1)},
+		map[string]any{"timeout": 2, "tries": 2, "deadline_ms": ms(time.Now().Add(time.Minute))})
+	_, raw := do(t, h, "POST", "/__ske/queue", body, internal)
 	took := time.Since(started)
-	// The job's 1s, then the 1s grace: the answer never hangs on the job.
-	if res.StatusCode != 200 || took > 2500*time.Millisecond {
-		t.Fatalf("status %d after %s", res.StatusCode, took)
+
+	select {
+	case <-exited:
+	default:
+		t.Fatal("the process was not ended")
 	}
-	if !strings.Contains(raw, `"message_id":"b","deleted":false,"released":true,"release_delay":3`) {
-		t.Fatalf("answer %s", raw)
+	if raw != "" {
+		t.Fatalf("the batch was answered: %s", raw)
 	}
-	if !strings.Contains(logs.String(), `"level_name":"CRITICAL"`) || !strings.Contains(logs.String(), "stuck") {
-		t.Fatalf("logs %s", logs.String())
+	// The job's 1s, then the 1s grace.
+	if took < 1900*time.Millisecond || took > 2500*time.Millisecond {
+		t.Fatalf("ended after %s", took)
+	}
+	if !finished {
+		t.Fatal("the first job did not run")
+	}
+	line := ""
+	for _, l := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(l, `"level_name":"CRITICAL"`) {
+			line = l
+		}
+	}
+	for _, want := range []string{`"job":"stuck"`, `"message_id":"b"`, `"job_id":"` + jobID + `"`, "ending the process", "delivers the batch again"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("CRITICAL line %q lacks %s; logs:\n%s", line, want, logs.String())
+		}
 	}
 }
 

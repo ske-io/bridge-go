@@ -2,10 +2,17 @@ package bridge
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
 )
+
+// maxBatchBytes bounds a queue request's body: a batch of 10 messages (the
+// most one SQS delivery holds) of 1 MiB each (SQS's largest message), with
+// room for the JSON escaping of their bodies and the batch's envelope. A
+// larger body is refused with 413, and the platform delivers the batch again.
+const maxBatchBytes = 16 << 20
 
 // queueRequest is what the platform posts to the queue route:
 //
@@ -25,10 +32,15 @@ type queueAnswer struct {
 	Outcomes  []queueOutcome `json:"outcomes"`
 }
 
-func (o *options) serveQueue(w http.ResponseWriter, r *http.Request) {
+func (c *handlerConfig) serveQueue(w http.ResponseWriter, r *http.Request) {
 	received := time.Now()
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBatchBytes))
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeJSON(w, r, http.StatusRequestEntityTooLarge, map[string]string{"error": "the queue payload is too large"})
+			return
+		}
 		writeJSON(w, r, http.StatusBadRequest, map[string]string{"error": "the queue payload could not be read"})
 		return
 	}
@@ -44,6 +56,11 @@ func (o *options) serveQueue(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(payload["records"], &req.Records)
 	req.Options = payload["options"]
 
-	outcomes := o.runBatch(r.Context(), req.Records, req.Options, received)
+	outcomes, answered := c.runBatch(r.Context(), req.Records, req.Options, received)
+	if !answered {
+		// The process is ending (see the runner): nothing of the batch is
+		// answered, so nothing in it is settled.
+		return
+	}
 	writeJSON(w, r, http.StatusOK, queueAnswer{Processed: len(outcomes), Outcomes: outcomes})
 }

@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -11,7 +12,7 @@ type seen struct {
 	requestID  string
 	remoteAddr string
 	host       string
-	client     Client
+	client     ClientInfo
 	hasClient  bool
 }
 
@@ -20,7 +21,7 @@ func app(s *seen) http.Handler {
 		s.requestID = RequestIDFrom(r.Context())
 		s.remoteAddr = r.RemoteAddr
 		s.host = r.Host
-		s.client, s.hasClient = ClientFrom(r)
+		s.client, s.hasClient = ClientInfoFrom(r.Context())
 		_, _ = w.Write([]byte("app"))
 	})
 }
@@ -63,32 +64,32 @@ func TestForwardedTrustsExactlyThePlatformsHop(t *testing.T) {
 	cases := []struct {
 		name    string
 		headers map[string]string
-		want    Client
+		want    ClientInfo
 		remote  string
 		host    string
 	}{
 		{
 			"every header",
 			map[string]string{"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "shop.example.com:8443", "X-Forwarded-Port": "8443"},
-			Client{Address: "203.0.113.9", Protocol: "https", Host: "shop.example.com:8443", Hostname: "shop.example.com", Port: 8443},
+			ClientInfo{Address: "203.0.113.9", Protocol: "https", Host: "shop.example.com:8443", Hostname: "shop.example.com", Port: 8443},
 			"203.0.113.9", "shop.example.com:8443",
 		},
 		{
 			"only the last address is vouched for",
 			map[string]string{"X-Forwarded-For": "6.6.6.6, 203.0.113.9", "X-Forwarded-Proto": "http", "X-Forwarded-Port": "80"},
-			Client{Address: "203.0.113.9", Protocol: "http", Host: "example.com", Hostname: "example.com", Port: 80},
+			ClientInfo{Address: "203.0.113.9", Protocol: "http", Host: "example.com", Hostname: "example.com", Port: 80},
 			"203.0.113.9", "example.com",
 		},
 		{
 			"an address that is not an IP is not taken",
 			map[string]string{"X-Forwarded-For": "not-an-ip", "X-Forwarded-Proto": "HTTPS"},
-			Client{Address: "192.0.2.1", Protocol: "https", Host: "example.com", Hostname: "example.com"},
+			ClientInfo{Address: "192.0.2.1", Protocol: "https", Host: "example.com", Hostname: "example.com"},
 			"192.0.2.1", "example.com",
 		},
 		{
 			"an IPv6 host and client",
 			map[string]string{"X-Forwarded-For": "2001:db8::1", "X-Forwarded-Host": "[2001:db8::2]:8080"},
-			Client{Address: "2001:db8::1", Protocol: "http", Host: "[2001:db8::2]:8080", Hostname: "[2001:db8::2]"},
+			ClientInfo{Address: "2001:db8::1", Protocol: "http", Host: "[2001:db8::2]:8080", Hostname: "[2001:db8::2]"},
 			"2001:db8::1", "[2001:db8::2]:8080",
 		},
 	}
@@ -112,5 +113,16 @@ func TestForwardedChangesNothingOffThePlatform(t *testing.T) {
 	do(t, Forwarded()(app(&s)), "GET", "http://example.com/", "", map[string]string{"X-Forwarded-For": "203.0.113.9", "X-Forwarded-Host": "evil.example"})
 	if s.hasClient || s.remoteAddr != "192.0.2.1:1234" || s.host != "example.com" {
 		t.Fatalf("%+v", s)
+	}
+}
+
+func TestForwardedLeavesTheCallersRequestAlone(t *testing.T) {
+	onPlatform(t)
+	req := httptest.NewRequest("GET", "http://example.com/", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	Forwarded()(plainApp()).ServeHTTP(httptest.NewRecorder(), req)
+	if req.URL.Scheme != "http" || req.RemoteAddr != "192.0.2.1:1234" {
+		t.Fatalf("the caller's request changed: scheme %q, RemoteAddr %q", req.URL.Scheme, req.RemoteAddr)
 	}
 }

@@ -50,14 +50,29 @@ Or in one call, which does the same:
 http.ListenAndServe(":"+os.Getenv("PORT"), bridge.Wrap(app, bridge.WithJobs(jobs)))
 ```
 
-With a router that mounts sub-handlers, mount `bridge.Handler()` at `/__ske` the same way (`r.Mount("/__ske", bridge.Handler(...))`), ahead of authentication, CSRF protection and host checks: they have nothing to say about a request the platform built for itself. The middleware are plain `func(http.Handler) http.Handler`, so they fit any router's `Use`.
+With a router that mounts sub-handlers, mount `bridge.Handler()` at `/__ske` the same way, ahead of authentication, CSRF protection and host checks: they have nothing to say about a request the platform built for itself. The middleware are plain `func(http.Handler) http.Handler`, so they fit any router's middleware chain.
 
-The middleware read the environment when they are built; off the platform each returns your handler unchanged.
+### Routers whose global middleware runs first
+
+Some routers run their global middleware for every request, before any handler mounted on them. Mounted there, the bridge's routes would pass through your authentication or host checks first. Wrap the whole router instead, so the bridge's routes sit ahead of it:
+
+```go
+router := newRouter() // your router, with its global middleware
+http.ListenAndServe(":"+os.Getenv("PORT"), bridge.Wrap(router, bridge.WithJobs(jobs)))
+```
+
+`Wrap` answers `/__ske/*` itself and sends every other request through `RequestID`, `Forwarded` and `Maintenance` to the router.
+
+The middleware read the environment when they are built. Off the platform each returns your handler unchanged, `Wrap` sends only `/__ske/` requests to `bridge.Handler()` and the rest to your router unchanged, and `bridge.Handler()` answers `/__ske/health` and 404 to everything else under the prefix, the queue included.
+
+Each function takes its own option type, so an option that doesn't apply is a compile error: `WithJobs` goes to `Handler`, `Wrap` and `RunSchedule`; `WithMaintenancePage` and `WithMaintenancePageFunc` to `Maintenance` and `Wrap`; `WithSender` to `NewJobs`; `WithLogger` to all of them.
 
 ## The platform's routes
 
 - `GET /__ske/health` answers `200 {"status":"ok"}`. It is the readiness check the platform probes before it sends traffic to a new instance, and the one route here that outside traffic may reach.
-- `POST /__ske/queue` runs the jobs the platform delivers (see [Jobs](#jobs)). It answers only on the platform, and only requests carrying the platform's internal header, which the platform strips from every outside request; anything else gets 404, as does every other path under `/__ske/`.
+- `POST /__ske/queue` runs the jobs the platform delivers (see [Jobs](#jobs)). It answers only requests carrying the platform's internal header, which the platform strips from every outside request; anything else gets 404, as does every other path under `/__ske/`. A body larger than a batch can be (16 MiB: ten messages of SQS's largest size, with room for JSON escaping) is refused with 413.
+
+Both answer only on the platform.
 
 Commands and scheduled runs are processes the platform starts in the container; neither has a route.
 
@@ -65,7 +80,7 @@ Commands and scheduled runs are processes the platform starts in the container; 
 
 Your app listens behind the container's entry process, so every connection it sees comes from `127.0.0.1`. The platform forwards each request with `X-Forwarded-For` (the address it saw the request come from), `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-Port`, set on every request, and removes `Forwarded` and `X-Real-IP`.
 
-On the platform, `bridge.Forwarded()` trusts exactly that one hop: it sets `r.RemoteAddr` to the client's IP address (no port, as other Go proxy middleware does), `r.Host` to the host the client asked for and `r.URL.Scheme` to its scheme. `bridge.ClientFrom(r)` gives the whole client: `Address`, `Protocol`, `Host`, `Hostname` and `Port`. Only the last `X-Forwarded-For` entry is read, so a client can't choose its own address by sending the header. Off the platform nothing is changed, because the same headers would be whatever a client sent. If a CDN sits in front of your app, the address is the CDN's, and reading the client from it is your app's own trusted-proxy configuration.
+On the platform, `bridge.Forwarded()` trusts exactly that one hop: it hands your handler a copy of the request whose `RemoteAddr` is the client's IP address (no port, as other Go proxy middleware does), `Host` the host the client asked for and `URL.Scheme` its scheme. `bridge.ClientInfoFrom(r.Context())` gives the whole client: `Address`, `Protocol`, `Host`, `Hostname` and `Port`. Only the last `X-Forwarded-For` entry is read, so a client can't choose its own address by sending the header. Off the platform nothing is changed, because the same headers would be whatever a client sent. If a CDN sits in front of your app, the address is the CDN's, and reading the client from it is your app's own trusted-proxy configuration.
 
 ## Maintenance mode
 
@@ -107,7 +122,9 @@ billing := slog.Default().With(bridge.ChannelKey, "billing") // the record's cha
 ```
 
 - Levels: slog's Debug, Info, Warn and Error are written as `DEBUG`, `INFO`, `WARNING` and `ERROR`; `bridge.LevelNotice`, `LevelCritical`, `LevelAlert` and `LevelEmergency` add the platform's others. A level between two takes the lower name.
-- The first attribute whose value is an `error` becomes `context.exception`: its type as `class`, its message, `file` (where it was logged, as `path:line`), `trace` (empty: Go errors carry no stack) and `previous`, the error it wraps.
+- The first attribute whose value is an `error` becomes `context.exception`: its type as `class`, its message, `file` (where it was logged, as `path:line`), `trace` and `previous`, the error it wraps. A Go error carries no stack, so `trace` is empty, except for a panic the bridge recovered (in a job or a scheduled entry): then `file` is where it panicked and `trace` the calls that led there, each `path:line`.
+- `ReplaceAttr` in the handler options is called as slog's own handlers call it, for the built-in time, level and message too; `AddSource` is not used.
+- The bridge's own records (the `bridge` channel) use `LogHandler` on the platform even if your app never sets slog's default logger; `bridge.WithLogger` sends them elsewhere.
 - Request ids: Go has no ambient request scope, so a record carries the platform's `X-Request-Id` as `context.request_id` when it is logged with the request's context (`slog.InfoContext(r.Context(), …)`), after `bridge.RequestID()` has run. A job's `ctx` carries the id of the queue request that delivered it. `bridge.RequestIDFrom(ctx)` reads it.
 
 ## Mail
@@ -116,13 +133,13 @@ When the environment has the platform's mail service attached, the platform runs
 
 ```go
 if m, ok := bridge.MailTransport(); ok {
-	err = m.Send(ctx, "app@example.com", []string{to}, msg) // msg holds the headers and body
+	err = smtp.SendMail(m.Addr(), m.Auth(), "app@example.com", []string{to}, msg)
 } else {
 	// your own mail settings
 }
 ```
 
-`MailTransport()` returns the service as an `SMTP` value: `Host`, `Port` (`Addr()` joins them), `ImplicitTLS`, `StartTLS`, `Username` and `Password`, for any mail library. Use it in place of your own settings: the service is attached to keep mail from going out, and your real server would let it out. With `MAIL_ENCRYPTION` empty there is no TLS and no login, whatever `MAIL_USERNAME` says; with `tls` the client must upgrade with STARTTLS, with `ssl` it speaks TLS from the first byte, and the login is kept. `Send` delivers one message with `net/smtp` on those terms; without encryption it neither upgrades nor logs in, even when the server offers both. Without the service, and off the platform, `ok` is false. Mail your app sends through a provider's API is left to your app.
+`MailTransport()` returns the service as an `SMTP` value: `Host`, `Port`, `ImplicitTLS`, `StartTLS`, `Username` and `Password`, for any mail library, with `Addr()` (`host:port`) and `Auth()` (the login as `net/smtp` takes it, nil when there is none) for `net/smtp`. Use it in place of your own settings: the service is attached to keep mail from going out, and your real server would let it out. With `MAIL_ENCRYPTION` empty there is no TLS and no login, whatever `MAIL_USERNAME` says; with `ssl` or `smtps` the client speaks TLS from the first byte, and with any other value it must upgrade with STARTTLS, so a login is never sent in the clear. With TLS the login is kept. `net/smtp`'s `SendMail` upgrades with STARTTLS whenever a server offers it; a library that can turn that off should when neither TLS field is set. Without the service, and off the platform, `ok` is false. Mail your app sends through a provider's API is left to your app.
 
 ## Jobs
 
@@ -160,14 +177,14 @@ What becomes of a delivered message, with the queue's `tries`, `backoff` and `ti
 | returns an error or panics, with tries left | delivered again after `backoff` seconds |
 | returns an error or panics on its last try | kept in the queue's dead-letter queue |
 | runs past its time limit, then returns once its `ctx` is done | as a failure: never acknowledged, even when the handler returns nil |
-| is still running a second after its time limit (it ignores its `ctx`) | as a failure, and abandoned: logged as CRITICAL, never acknowledged |
+| is still running a second after its time limit (it ignores its `ctx`) | the process ends; the whole batch is delivered again |
 | was not started, or was stopped, because the batch ran out of time | delivered again, with no try used up |
 | names a job this app doesn't define, or isn't a job message | kept in the dead-letter queue |
 | has been delivered more times than `tries` allows | kept in the dead-letter queue, without running |
 
 `tries` counts every delivery: with `tries: 3` a job runs at most three times. Each job may run for the queue's `timeout` less a margin for reporting back (5 seconds, or half the timeout when that is less), and never past the time the platform gives the whole batch: a job stopped by the batch's time, because earlier jobs in the batch used it, is delivered again with no try used up.
 
-When a job runs out of time its `ctx` is cancelled. Pass `ctx` to the calls that take one (`http.NewRequestWithContext`, `db.QueryContext`) or check `ctx.Err()` between steps, and return. The handler then has a short grace (a second at most, always before the platform's own timeout) to return; the batch is answered once it has. Go can't stop a goroutine from outside, so a handler still running when the grace ends is abandoned: a CRITICAL log line names it, the batch goes on, and the message is released or failed as for any timeout, never acknowledged. That handler may still be running when the message is delivered again, so honour `ctx`.
+When a job runs out of time its `ctx` is cancelled. Pass `ctx` to the calls that take one (`http.NewRequestWithContext`, `db.QueryContext`) or check `ctx.Err()` between steps, and return. The handler then has a short grace (a second at most, always before the platform's own timeout) to return; the batch is answered only once it has, so a job that's released never keeps running beside its own redelivery. Go can't stop a goroutine from outside, so a handler still running when the grace ends, because it ignores its `ctx`, is stopped with the process: a CRITICAL log line names the job and its message, and the process exits at once without answering any of the batch. Nothing in the batch is acknowledged; the platform counts the invocation as failed, delivers the batch's messages again and starts a fresh instance. That includes the batch's jobs that had already finished: they run again, as any job can, since delivery is at least once. Honour `ctx` to never get there, and keep queues whose jobs may not honour it at the default batch size of 1.
 
 The jobs of a batch run one after another, each within the batch's time, so a larger batch size gives later jobs less time, and those not started in time are delivered again. A job may run more than once (a redelivery after a crash, a release), so a job whose effects must happen once checks its `ID` before acting. The package keeps no record of failed jobs, so every failure is kept in the queue's dead-letter queue, where you can inspect it and send it again.
 
@@ -223,7 +240,7 @@ Commands from the CLI or the console run as plain processes in the container. Ha
 
 ## Local development
 
-Off the platform the bridge changes nothing: run your app as usual (`PORT=8000 go run .`). `/__ske/health` answers wherever `bridge.Handler()` is mounted, the queue route is closed, jobs run in your process, and logs are plain text. To see the platform's behaviour, set `SKE_PROJECT_TYPE=go` in the environment, with `MAINTENANCE_MODE=true` and the other variables you want to try.
+Off the platform the bridge changes nothing: run your app as usual (`PORT=8000 go run .`). `bridge.Handler()` answers `/__ske/health` and 404 to the queue, jobs run in your process, and logs are plain text. To see the platform's behaviour, set `SKE_PROJECT_TYPE=go` in the environment, with `MAINTENANCE_MODE=true` and the other variables you want to try.
 
 ## Environment
 

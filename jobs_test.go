@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +15,7 @@ import (
 type sent struct {
 	url   string
 	body  string
-	delay int32
+	delay time.Duration
 }
 
 // fakeQueue stands in for SQS.
@@ -24,7 +25,7 @@ type fakeQueue struct {
 	err  error
 }
 
-func (f *fakeQueue) SendMessage(_ context.Context, url, body string, delay int32) error {
+func (f *fakeQueue) SendMessage(_ context.Context, url, body string, delay time.Duration) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.err != nil {
@@ -71,7 +72,7 @@ func TestOnThePlatformDispatchSendsTheJobToTheEnvironmentsQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !uuidPattern.MatchString(id) || id[14] != '4' {
+	if !isUUID(id) || id[14] != '4' {
 		t.Fatalf("id %q is not a UUID v4", id)
 	}
 	if _, err := jobs.Dispatch(context.Background(), "welcome", nil, OnQueue("emails"), Delay(30*time.Second)); err != nil {
@@ -91,7 +92,7 @@ func TestOnThePlatformDispatchSendsTheJobToTheEnvironmentsQueue(t *testing.T) {
 	if body["job"] != "welcome" || body["id"] != id || body["payload"].(map[string]any)["user"] != float64(7) || len(body) != 3 {
 		t.Fatalf("body %s", q.sent[0].body)
 	}
-	if q.sent[1].url != "https://sqs.ca-central-1.amazonaws.com/123456789012/emails-production" || q.sent[1].delay != 30 || !strings.Contains(q.sent[1].body, `"payload":null`) {
+	if q.sent[1].url != "https://sqs.ca-central-1.amazonaws.com/123456789012/emails-production" || q.sent[1].delay != 30*time.Second || !strings.Contains(q.sent[1].body, `"payload":null`) {
 		t.Fatalf("second %+v", q.sent[1])
 	}
 }
@@ -186,5 +187,25 @@ func TestOffThePlatformDispatchRunsTheJobInThisProcessLater(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the job did not run")
+	}
+}
+
+func TestAJobThatFailsOffThePlatformIsLoggedToTheJobsLogger(t *testing.T) {
+	offPlatform(t)
+	t.Setenv("SKE_QUEUE_SYNC", "")
+	var logs syncBuffer
+	jobs := NewJobs(WithLogger(slog.New(NewLogHandler(&logs, nil))))
+	define(t, jobs, "fails", func(context.Context, Job) error { panic("kaput") })
+	if _, err := jobs.Dispatch(context.Background(), "fails", nil); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); !strings.Contains(logs.String(), "kaput"); {
+		if time.Now().After(deadline) {
+			t.Fatalf("logs %q", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), `"channel":"bridge"`) || !strings.Contains(logs.String(), `"job":"fails"`) {
+		t.Fatalf("logs %s", logs.String())
 	}
 }

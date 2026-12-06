@@ -3,7 +3,6 @@ package bridge
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"time"
 )
 
@@ -43,9 +42,9 @@ func (j *Jobs) runLocally(ctx context.Context, fn JobFunc, job Job, delay time.D
 		if delay > 0 {
 			time.Sleep(delay)
 		}
-		err := runHandler(ctx, fn, job)
+		err := callRecovered(func() error { return fn(ctx, job) })
 		if err != nil {
-			slog.Default().With(ChannelKey, "bridge").ErrorContext(ctx, "Job "+label+" failed", ExceptionKey, err)
+			j.logger.ErrorContext(ctx, "A job failed", "job", job.Name, "job_id", job.ID, ExceptionKey, err)
 		}
 		j.mu.Lock()
 		defer j.mu.Unlock()

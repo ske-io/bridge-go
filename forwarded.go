@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Client is the client of one request, as the platform saw it.
-type Client struct {
+// ClientInfo is the client of one request, as the platform saw it.
+type ClientInfo struct {
 	// Address is the client's IP address.
 	Address string
 	// Protocol is the scheme the client connected with: "http" or "https".
@@ -24,11 +24,11 @@ type Client struct {
 
 type clientKey struct{}
 
-// ClientFrom is the client of a request the [Forwarded] middleware handled
-// on the platform; false off the platform, where the forwarded headers are
-// whatever a client chose to send.
-func ClientFrom(r *http.Request) (Client, bool) {
-	c, ok := r.Context().Value(clientKey{}).(Client)
+// ClientInfoFrom is the client of the request ctx belongs to, as the
+// [Forwarded] middleware read it on the platform; false off the platform,
+// where the forwarded headers are whatever a client chose to send.
+func ClientInfoFrom(ctx context.Context) (ClientInfo, bool) {
+	c, ok := ctx.Value(clientKey{}).(ClientInfo)
 	return c, ok
 }
 
@@ -42,11 +42,11 @@ func ClientFrom(r *http.Request) (Client, bool) {
 // X-Forwarded-Host and X-Forwarded-Port (replaced on every request), with
 // Forwarded and X-Real-IP removed.
 //
-// On the platform the middleware sets r.RemoteAddr to the client's IP
-// address (no port, as other Go proxy middleware does), r.Host to the host
-// the client asked for and r.URL.Scheme to its scheme, and records the
-// whole [Client] for [ClientFrom]. Off the platform it returns next
-// unchanged.
+// On the platform the middleware hands next a copy of the request whose
+// RemoteAddr is the client's IP address (no port, as other Go proxy
+// middleware does), Host the host the client asked for and URL.Scheme its
+// scheme, and records the whole [ClientInfo] for [ClientInfoFrom]. Off the
+// platform it returns next unchanged.
 func Forwarded() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if !OnPlatform() {
@@ -55,16 +55,27 @@ func Forwarded() func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			c := forwardedClient(r)
 			r = r.WithContext(context.WithValue(r.Context(), clientKey{}, c))
+			u := *r.URL
+			u.Scheme = c.Protocol
+			r.URL = &u
 			r.RemoteAddr = c.Address
 			r.Host = c.Host
-			r.URL.Scheme = c.Protocol
 			next.ServeHTTP(w, r)
 		})
 	}
 }
 
-func forwardedClient(r *http.Request) Client {
-	c := Client{Protocol: "http"}
+// clientOf is the request's client: the one Forwarded recorded, else read
+// from the headers now.
+func clientOf(r *http.Request) ClientInfo {
+	if c, ok := ClientInfoFrom(r.Context()); ok {
+		return c
+	}
+	return forwardedClient(r)
+}
+
+func forwardedClient(r *http.Request) ClientInfo {
+	c := ClientInfo{Protocol: "http"}
 	if strings.EqualFold(lastEntry(r.Header.Values("X-Forwarded-Proto")), "https") {
 		c.Protocol = "https"
 	}
