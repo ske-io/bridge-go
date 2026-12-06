@@ -2,6 +2,7 @@ package bridgelaravel
 
 import (
 	"net/http"
+	"os"
 	"testing"
 )
 
@@ -55,3 +56,47 @@ func TestQueueIsHiddenWithoutThePlatformOrItsHeader(t *testing.T) {
 		}
 	})
 }
+
+func TestQueueAnswersOnlyRequestsCarryingThePlatformsToken(t *testing.T) {
+	cases := []struct {
+		name   string
+		token  *string // SKE_INTERNAL_TOKEN; nil leaves it unset
+		header http.Header
+		status int
+	}{
+		{"marker and matching token", ptr(internalToken), header("true", internalToken), http.StatusOK},
+		{"wrong token", ptr(internalToken), header("true", internalToken+"x"), http.StatusNotFound},
+		{"token header missing", ptr(internalToken), http.Header{"X-Ske-Internal": {"true"}}, http.StatusNotFound},
+		{"token header sent twice", ptr(internalToken), http.Header{"X-Ske-Internal": {"true"}, "X-Ske-Internal-Token": {internalToken, internalToken}}, http.StatusNotFound},
+		{"token unset, token header absent", nil, http.Header{"X-Ske-Internal": {"true"}}, http.StatusNotFound},
+		{"token unset, token header empty", nil, header("true", ""), http.StatusNotFound},
+		{"token unset, token header present", nil, header("true", internalToken), http.StatusNotFound},
+		{"token empty, token header empty", ptr(""), header("true", ""), http.StatusNotFound},
+		{"token empty, token header absent", ptr(""), http.Header{"X-Ske-Internal": {"true"}}, http.StatusNotFound},
+		{"token matches, marker missing", ptr(internalToken), http.Header{"X-Ske-Internal-Token": {internalToken}}, http.StatusNotFound},
+		{"token matches, wrong marker", ptr(internalToken), header("false", internalToken), http.StatusNotFound},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			onPlatform(t)
+			t.Setenv("SKE_INTERNAL_TOKEN", "")
+			if c.token == nil {
+				_ = os.Unsetenv("SKE_INTERNAL_TOKEN")
+			} else {
+				t.Setenv("SKE_INTERNAL_TOKEN", *c.token)
+			}
+			app := newApp(t, nil, laravelOptions())
+			c.header.Set("Content-Type", "application/json")
+			if res := app.do(http.MethodPost, "/__ske/queue", `{"records":[]}`, c.header); res.Code != c.status {
+				t.Fatalf("queue: %d, want %d: %s", res.Code, c.status, res.Body)
+			}
+		})
+	}
+}
+
+// header is the platform's marker and token headers, each sent once.
+func header(marker, token string) http.Header {
+	return http.Header{"X-Ske-Internal": {marker}, "X-Ske-Internal-Token": {token}}
+}
+
+func ptr(s string) *string { return &s }

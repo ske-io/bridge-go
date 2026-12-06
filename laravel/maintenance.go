@@ -39,7 +39,7 @@ const (
 // It sits where the framework's PreventRequestsDuringMaintenance does, so
 // the global middleware before it still runs. What keeps working:
 //
-//   - The platform's own requests (the verified internal header), such as
+//   - The platform's own requests (the internal header and token), such as
 //     a warmup.
 //
 //   - Visitors the platform lets through from the environment's access
