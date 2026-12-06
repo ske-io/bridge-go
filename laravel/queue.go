@@ -34,8 +34,9 @@ import (
 // when that is sooner. Its own Timeout makes a failed attempt, as with
 // queue:work. The cutoff releases it, without its Failed hooks, when it
 // stops with an error wrapping its context's; a job that returns an error
-// of its own after the cutoff fails as that error says. The platform
-// counts the next delivery as an attempt all the same.
+// of its own after the cutoff fails as that error says. A job released
+// this way keeps its tries: the platform sends it again as a new message
+// carrying the attempts made so far.
 //
 // A job that ignores its context and is still running a short grace past
 // the cutoff ends the process: one CRITICAL line names it, and nothing of
