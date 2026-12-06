@@ -1,0 +1,8 @@
+/coverage.out
+*.test
+
+.DS_Store
+/.idea
+/.vscode
+/.zed
+/.nova
