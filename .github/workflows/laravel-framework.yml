@@ -1,0 +1,40 @@
+name: laravel-framework
+
+# Runs the Laravel Go package's tests against the framework's latest
+# release, so a release that breaks the package shows here before an
+# application upgrades to it. The framework is in beta, and its releases
+# may break packages.
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  latest:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: laravel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+
+      - name: Use the latest framework release
+        run: |
+          go get go.laravel.com@latest
+          go mod tidy
+          go list -m go.laravel.com
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...

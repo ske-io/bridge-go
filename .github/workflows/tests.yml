@@ -26,6 +26,28 @@ jobs:
       - name: Test
         run: go test -race -count=1 ./...
 
+  # The Laravel Go package is a module of its own (laravel/go.mod), on the
+  # Go its framework needs.
+  laravel:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: laravel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: laravel/go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race -count=1 ./...
+
   build:
     runs-on: ubuntu-latest
     strategy:
@@ -47,6 +69,18 @@ jobs:
           go-version-file: go.mod
 
       - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: go build ./...
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: laravel/go.mod
+
+      - name: Build the Laravel Go package
+        working-directory: laravel
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
