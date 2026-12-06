@@ -28,8 +28,14 @@ func TestMaintenanceAnswersVisitorsWithTheErrorPage(t *testing.T) {
 	if res := app.do(http.MethodGet, "/__ske/health", "", nil); res.Code != http.StatusOK {
 		t.Fatalf("health: %d, want 200", res.Code)
 	}
-	if res := app.do(http.MethodGet, "/", "", http.Header{"X-Ske-Internal": {"true"}}); res.Code != http.StatusOK {
+	if res := app.do(http.MethodGet, "/", "", http.Header{"X-Ske-Internal": {"true"}, "X-Ske-Internal-Token": {internalToken}}); res.Code != http.StatusOK {
 		t.Fatalf("the platform's own request: %d, want 200", res.Code)
+	}
+	if res := app.do(http.MethodGet, "/", "", http.Header{"X-Ske-Internal": {"true"}}); res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the marker without the token: %d, want 503", res.Code)
+	}
+	if res := app.do(http.MethodGet, "/", "", http.Header{"X-Ske-Internal": {"true"}, "X-Ske-Internal-Token": {"wrong"}}); res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("the marker with a wrong token: %d, want 503", res.Code)
 	}
 }
 

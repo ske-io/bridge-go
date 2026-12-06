@@ -80,7 +80,7 @@ Each function takes its own option type, so an option that doesn't apply is a co
 ## The platform's routes
 
 - `GET /__ske/health` answers `200 {"status":"ok"}`. It is the readiness check the platform probes before it sends traffic to a new instance, and the one route here that outside traffic may reach.
-- `POST /__ske/queue` runs the jobs the platform delivers (see [Jobs](#jobs)). It answers only requests carrying the platform's internal header, which the platform strips from every outside request; anything else gets 404, as does every other path under `/__ske/`. A body larger than a batch can be (16 MiB: ten messages of SQS's largest size, with room for JSON escaping) is refused with 413.
+- `POST /__ske/queue` runs the jobs the platform delivers (see [Jobs](#jobs)). It answers only requests carrying the platform's internal headers: `X-Ske-Internal: true`, which the platform strips from every outside request, and `X-Ske-Internal-Token`, matching the random token the platform gives your app in `SKE_INTERNAL_TOKEN` each time it starts (without that variable the route never answers); anything else gets 404, as does every other path under `/__ske/`. A body larger than a batch can be (16 MiB: ten messages of SQS's largest size, with room for JSON escaping) is refused with 413.
 
 Off the platform the health route still answers, and the queue route answers 404.
 
@@ -109,7 +109,7 @@ maintenance = bridge.Maintenance(bridge.WithMaintenancePageFunc(func(r *http.Req
 root.Handle("/", maintenance(app))
 ```
 
-A page function that returns an error falls back to the minimal page. The readiness check, queued jobs and commands keep working, and so do requests the platform sends with its internal header, such as warmup requests. Visitors from the environment's access list are let in too: the platform marks their requests with a header carrying a token only it and your app know. Scheduled entries are skipped, except those marked to run anyway (see [Schedule](#schedule)).
+A page function that returns an error falls back to the minimal page. The readiness check, queued jobs and commands keep working, and so do requests the platform sends with its internal headers, such as warmup requests. Visitors from the environment's access list are let in too: the platform marks their requests with a header carrying a token only it and your app know. Scheduled entries are skipped, except those marked to run anyway (see [Schedule](#schedule)).
 
 Set `MAINTENANCE_MODE_SECRET` to look at the site while it's down: visiting `https://your-site/<secret>` sets a cookie and redirects to `/`, and that browser is let in for 12 hours. The cookie, `ske_maintenance`, is HTTP-only, `SameSite=Lax`, `Secure` over HTTPS, and signed with the secret, so changing the secret ends every one handed out. Maintenance responses are not cached.
 

@@ -2,6 +2,8 @@ package bridge
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -27,7 +29,7 @@ func TestHealthAnswersOKForGetAndHeadOnly(t *testing.T) {
 	}
 }
 
-var internal = map[string]string{"X-Ske-Internal": "true"}
+var internal = map[string]string{"X-Ske-Internal": "true", "X-Ske-Internal-Token": internalToken}
 
 func TestQueueAnswersOnlyThePlatformsOwnRequests(t *testing.T) {
 	onPlatform(t)
@@ -129,4 +131,65 @@ func TestWrapOffThePlatformLeavesTheAppItsRoutes(t *testing.T) {
 	if res, body := do(t, h, "GET", "/", "", map[string]string{"X-Forwarded-For": "203.0.113.9"}); body != "app" || s.hasClient || res.StatusCode != 200 {
 		t.Fatalf("app %d %+v", res.StatusCode, s)
 	}
+}
+
+func TestQueueAnswersOnlyRequestsCarryingThePlatformsToken(t *testing.T) {
+	empty := `{"source":"sqs","records":[]}`
+	cases := []struct {
+		name    string
+		token   *string // SKE_INTERNAL_TOKEN; nil leaves it unset
+		headers http.Header
+		status  int
+	}{
+		{"marker and matching token", ptr(internalToken), header("true", internalToken), 200},
+		{"wrong token", ptr(internalToken), header("true", internalToken+"x"), 404},
+		{"token header missing", ptr(internalToken), http.Header{"X-Ske-Internal": {"true"}}, 404},
+		{"token header sent twice", ptr(internalToken), http.Header{"X-Ske-Internal": {"true"}, "X-Ske-Internal-Token": {internalToken, internalToken}}, 404},
+		{"token unset, token header absent", nil, http.Header{"X-Ske-Internal": {"true"}}, 404},
+		{"token unset, token header empty", nil, header("true", ""), 404},
+		{"token unset, token header present", nil, header("true", internalToken), 404},
+		{"token empty, token header empty", ptr(""), header("true", ""), 404},
+		{"token empty, token header absent", ptr(""), http.Header{"X-Ske-Internal": {"true"}}, 404},
+		{"token matches, marker missing", ptr(internalToken), http.Header{"X-Ske-Internal-Token": {internalToken}}, 404},
+		{"token matches, wrong marker", ptr(internalToken), header("false", internalToken), 404},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			onPlatform(t)
+			setToken(t, c.token)
+			res, body := doHeader(t, Handler(WithJobs(NewJobs())), "POST", "/__ske/queue", empty, c.headers)
+			if res.StatusCode != c.status {
+				t.Fatalf("status %d, want %d: %s", res.StatusCode, c.status, body)
+			}
+		})
+	}
+}
+
+// header is the platform's marker and token headers, each sent once.
+func header(marker, token string) http.Header {
+	return http.Header{"X-Ske-Internal": {marker}, "X-Ske-Internal-Token": {token}}
+}
+
+func ptr(s string) *string { return &s }
+
+// setToken sets SKE_INTERNAL_TOKEN to *token, or unsets it for this test
+// when token is nil.
+func setToken(t *testing.T, token *string) {
+	t.Helper()
+	t.Setenv("SKE_INTERNAL_TOKEN", "")
+	if token == nil {
+		_ = os.Unsetenv("SKE_INTERNAL_TOKEN")
+		return
+	}
+	t.Setenv("SKE_INTERNAL_TOKEN", *token)
+}
+
+// doHeader is do with headers that may repeat.
+func doHeader(t *testing.T, h http.Handler, method, target, body string, headers http.Header) (*http.Response, string) {
+	t.Helper()
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	req.Header = headers.Clone()
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Result(), rec.Body.String()
 }

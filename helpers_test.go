@@ -13,7 +13,12 @@ func onPlatform(t *testing.T) {
 	t.Helper()
 	t.Setenv("SKE_PROJECT_TYPE", "go")
 	t.Setenv("SKE_ENVIRONMENT", "production")
+	t.Setenv("SKE_INTERNAL_TOKEN", internalToken)
 }
+
+// internalToken is the token the platform gives the app for its own
+// requests, in tests.
+const internalToken = "t0ken-for-the-platforms-own-requests"
 
 // offPlatform clears them, whatever the machine running the tests has.
 func offPlatform(t *testing.T) {

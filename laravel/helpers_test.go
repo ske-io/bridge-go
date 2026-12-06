@@ -22,7 +22,12 @@ import (
 func onPlatform(t *testing.T) {
 	t.Helper()
 	t.Setenv("SKE_ENVIRONMENT", "production")
+	t.Setenv("SKE_INTERNAL_TOKEN", internalToken)
 }
+
+// internalToken is the token the platform gives the app for its own
+// requests, in tests.
+const internalToken = "t0ken-for-the-platforms-own-requests"
 
 // baseEnv is a production application's environment: host checks on,
 // everything else in memory.
@@ -96,9 +101,9 @@ func (a *testApp) do(method, path string, body string, header http.Header) *http
 	return rec
 }
 
-// internal is the header the platform's own requests carry.
+// internal is the headers the platform's own requests carry.
 func internal() http.Header {
-	return http.Header{"X-Ske-Internal": {"true"}, "Content-Type": {"application/json"}}
+	return http.Header{"X-Ske-Internal": {"true"}, "X-Ske-Internal-Token": {internalToken}, "Content-Type": {"application/json"}}
 }
 
 type syncBuffer struct {

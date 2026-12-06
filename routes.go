@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"os"
 )
 
 // The platform's internal routes.
@@ -11,9 +12,10 @@ const (
 	// Prefix is where Handler is mounted.
 	Prefix = "/__ske/"
 
-	healthPath     = "/__ske/health"
-	queuePath      = "/__ske/queue"
-	internalHeader = "X-Ske-Internal"
+	healthPath          = "/__ske/health"
+	queuePath           = "/__ske/queue"
+	internalHeader      = "X-Ske-Internal"
+	internalTokenHeader = "X-Ske-Internal-Token"
 )
 
 // Handler answers the platform's internal routes. Mount it on [Prefix],
@@ -26,13 +28,14 @@ const (
 //     outside traffic may reach.
 //   - POST /__ske/queue runs the jobs the platform delivers and reports one
 //     outcome per message (see [Jobs]). It answers only requests carrying
-//     the platform's internal header; anything else gets 404, as does every
-//     other path under the prefix.
+//     the platform's internal header and the token the platform gives the
+//     application in SKE_INTERNAL_TOKEN; anything else gets 404, as does
+//     every other path under the prefix.
 //
 // The platform runs commands and the scheduler as processes, so neither has
 // a route. Off the platform the handler still answers health, and answers
 // 404 to the queue and everything else under the prefix: nothing strips the
-// internal header from outside requests there.
+// internal headers from outside requests there.
 func Handler(opts ...HandlerOption) http.Handler {
 	return newHandlerConfig(opts).handler()
 }
@@ -47,7 +50,7 @@ func (c *handlerConfig) handler() http.Handler {
 			writeJSON(w, r, http.StatusOK, map[string]string{"status": "ok"})
 			return
 		}
-		// A missing or wrong marker is answered as though the route did not
+		// A missing or wrong marker or token is answered as though the route did not
 		// exist, as the platform answers it: a caller learns nothing about
 		// it. Off the platform the queue does not exist at all.
 		if !OnPlatform() || !isInternal(r) || r.URL.Path != queuePath {
@@ -65,15 +68,26 @@ func (c *handlerConfig) handler() http.Handler {
 	})
 }
 
-// isInternal reports whether r carries the header only the platform's own
-// requests do, once, set to "true". The container's entry process strips
-// it from every request that arrives from outside and refuses outside
-// requests for the prefix, so this is the second of two locks: it holds if
-// the application is ever fronted by something else. The value is public,
-// so a plain comparison will do.
+// isInternal reports whether r is one of the platform's own requests: it
+// carries the internal header, once, set to "true", and the internal token
+// header, once, equal to SKE_INTERNAL_TOKEN. The marker alone is a public
+// value; the token is random per container start and known only to the
+// platform's entry process and the application, so the queue stays closed
+// even where nothing strips the marker from outside requests (the
+// application moved to another host with the platform's settings copied).
+// The environment is read per request; without a token nothing is
+// internal, as a missing token must never match an empty header.
 func isInternal(r *http.Request) bool {
-	value, ok := singleHeader(r, internalHeader)
-	return ok && value == "true"
+	marker, ok := singleHeader(r, internalHeader)
+	if !ok || !safeEqual(marker, "true") {
+		return false
+	}
+	expected := os.Getenv("SKE_INTERNAL_TOKEN")
+	if expected == "" {
+		return false
+	}
+	given, ok := singleHeader(r, internalTokenHeader)
+	return ok && safeEqual(given, expected)
 }
 
 // singleHeader is the value of a header sent exactly once.
