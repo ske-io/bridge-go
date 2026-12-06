@@ -58,7 +58,7 @@ func MaintenanceActive() bool {
 // What keeps working:
 //
 //   - The platform's internal routes (/__ske/*) and any request carrying
-//     the platform's verified internal header, such as a warmup request.
+//     the platform's internal header and token, such as a warmup request.
 //   - Visitors the platform lets through from the environment's access
 //     list, which it marks with the SKE-Maintenance-Bypass header carrying
 //     SKE_MAINTENANCE_BYPASS_TOKEN.

@@ -81,6 +81,8 @@ func TestThePlatformsOwnRequestsPassMaintenance(t *testing.T) {
 		{"a warmup on an app path with the marker", "/warm", internal, 200},
 		{"another spelling of the prefix is a visitor's", "/__SKE/health", nil, 503},
 		{"a wrong marker", "/warm", map[string]string{"X-Ske-Internal": "false"}, 503},
+		{"the marker without the token", "/warm", map[string]string{"X-Ske-Internal": "true"}, 503},
+		{"the marker with a wrong token", "/warm", map[string]string{"X-Ske-Internal": "true", "X-Ske-Internal-Token": "wrong"}, 503},
 		{"the access-list token", "/", map[string]string{"SKE-Maintenance-Bypass": "tok3n"}, 200},
 		{"a wrong token", "/", map[string]string{"SKE-Maintenance-Bypass": "tok3n-not"}, 503},
 	} {

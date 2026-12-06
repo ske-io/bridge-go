@@ -52,7 +52,7 @@ func TestADeliveredJobRunsAsPartOfTheQueueRequest(t *testing.T) {
 	jobs := NewJobs()
 	var id string
 	define(t, jobs, "ok", func(ctx context.Context, _ Job) error { id = RequestIDFrom(ctx); return nil })
-	headers := map[string]string{"X-Ske-Internal": "true", "X-Request-Id": "req-q"}
+	headers := map[string]string{"X-Ske-Internal": "true", "X-Ske-Internal-Token": internalToken, "X-Request-Id": "req-q"}
 	do(t, Handler(WithJobs(jobs), WithLogger(quiet)), "POST", "/__ske/queue", batchBody([]map[string]any{rec("m", "ok", 1, 1)}, nil), headers)
 	if id != "req-q" {
 		t.Fatalf("request id %q", id)
