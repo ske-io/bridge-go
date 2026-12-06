@@ -62,3 +62,6 @@ require (
 	modernc.org/memory v1.12.1 // indirect
 	modernc.org/sqlite v1.62.0 // indirect
 )
+
+// v0.1.1 was tagged before its changes merged: it is v0.1.0.
+retract v0.1.1

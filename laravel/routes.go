@@ -1,6 +1,7 @@
 package bridgelaravel
 
 import (
+	"crypto/subtle"
 	"net/http"
 	"strings"
 
@@ -51,11 +52,11 @@ func (h internalRoutes) Handle(r *web.Request, next web.Next) *web.Response {
 // isInternal reports whether r carries the header only the platform's own
 // requests do, once, set to "true". The entry process strips it from
 // outside requests; this is the second lock, should the application ever
-// be fronted by something else. The value is public, so a plain
-// comparison does.
+// be fronted by something else. Compared in constant time, as the bridge
+// contract asks.
 func isInternal(r *http.Request) bool {
 	values := r.Header.Values(internalHeader)
-	return len(values) == 1 && values[0] == "true"
+	return len(values) == 1 && subtle.ConstantTimeCompare([]byte(values[0]), []byte("true")) == 1
 }
 
 // answer is a JSON answer that no cache keeps.

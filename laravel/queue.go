@@ -31,9 +31,11 @@ import (
 // less), or else timeout seconds from the request's arrival less the same
 // margin. A record not started by then is released at once, keeping its
 // tries. A running job's context ends at the cutoff, or at its own Timeout
-// when that is sooner; the worker then settles it as a failed attempt, as
-// queue:work does when a job runs out of time, so a job's Timeout should be
-// less than the queue's.
+// when that is sooner. Its own Timeout makes a failed attempt, as with
+// queue:work. The cutoff releases it, without its Failed hooks, when it
+// stops with an error wrapping its context's; a job that returns an error
+// of its own after the cutoff fails as that error says. The platform
+// counts the next delivery as an attempt all the same.
 //
 // A job that ignores its context and is still running a short grace past
 // the cutoff ends the process: one CRITICAL line names it, and nothing of
@@ -42,7 +44,10 @@ import (
 // would let the platform acknowledge a message whose job can still act.
 const (
 	answerMargin = 5 * time.Second
-	stopGrace    = 2 * time.Second
+	// stopGrace is how long past the cutoff a job is waited for, at most.
+	// Twice the root package's: here it also covers the worker settling
+	// the job, such as writing failed_jobs and running Failed hooks.
+	stopGrace = 2 * time.Second
 	// maxSQSDelay is the longest SQS delays a message.
 	maxSQSDelay = 15 * time.Minute
 )
@@ -157,7 +162,13 @@ func (b *batch) runOne(ctx context.Context, raw json.RawMessage) (outcome, bool)
 	}
 
 	d := &delivery{queue: queueName, payload: payload, attempts: attempts}
-	jobCtx, cancel := context.WithDeadline(ctx, b.cutoff)
+	// The batch's cutoff ends the job's context with a release as its
+	// cause: the worker turns a job that stops with its context's error
+	// into that cause, so a job cut short by the batch is put back,
+	// without its Failed hooks or a failed_jobs record. Its own Timeout
+	// still ends it as a failed attempt.
+	cut := queue.Release(0)
+	jobCtx, cancel := context.WithDeadlineCause(ctx, b.cutoff, cut)
 	defer cancel()
 	type result struct {
 		processed queue.Processed
@@ -194,6 +205,9 @@ func (b *batch) runOne(ctx context.Context, raw json.RawMessage) (outcome, bool)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {
+	case d.released && d.delay == 0 && context.Cause(jobCtx) == cut && res.processed.Outcome == queue.Released:
+		log.WarnContext(ctx, "A job was stopped at the batch's deadline; it runs again in a later delivery")
+		return releasedForTime(id, attempts, "stopped at the batch's deadline"), true
 	case d.released:
 		o := released(id, attempts, d.releaseSeconds())
 		if res.processed.Err != nil {

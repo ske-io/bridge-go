@@ -55,7 +55,13 @@ type testApp struct {
 // buffer, and its process exit only records that it was asked for.
 func newApp(t *testing.T, vars map[string]string, options laravel.Options) *testApp {
 	t.Helper()
-	pkg := New()
+	return newAppWith(t, vars, options)
+}
+
+// newAppWith is newApp with the package made from opts.
+func newAppWith(t *testing.T, vars map[string]string, options laravel.Options, opts ...Option) *testApp {
+	t.Helper()
+	pkg := New(opts...)
 	logs := &syncBuffer{}
 	pkg.stderr = logs
 	exited := &atomic.Bool{}

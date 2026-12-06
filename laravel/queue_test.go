@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -29,16 +30,20 @@ var (
 	unblock    = make(chan struct{})
 )
 
-// testJob does what Mode says: ok, fail, release (itself for 30s) or
-// stuck (ignores its context).
+// testJob does what Mode says: ok, fail, release (itself for 30s), slow
+// (runs until its context ends) or stuck (ignores its context).
 type testJob struct {
 	Mode string `json:"mode"`
 }
 
 func (testJob) JobName() string { return "test.job" }
 
-func (testJob) JobOptions() queue.Options {
-	return queue.Options{Tries: 2, Backoff: []time.Duration{5 * time.Second}}
+func (j testJob) JobOptions() queue.Options {
+	o := queue.Options{Tries: 2, Backoff: []time.Duration{5 * time.Second}}
+	if j.Mode == "short" {
+		o.Timeout = 500 * time.Millisecond
+	}
+	return o
 }
 
 func (j testJob) Handle(ctx context.Context) error {
@@ -50,6 +55,13 @@ func (j testJob) Handle(ctx context.Context) error {
 		return queue.Release(30 * time.Second)
 	case "stuck":
 		<-unblock
+	case "slow", "short":
+		// Stops when told to, as a job should.
+		<-ctx.Done()
+		return ctx.Err()
+	case "wrapped":
+		<-ctx.Done()
+		return fmt.Errorf("fetching the feed: %w", ctx.Err())
 	}
 	return nil
 }
@@ -400,6 +412,38 @@ func TestBatchOutOfTimeReleasesTheRestKeepingTries(t *testing.T) {
 	got := deliver(t, app, map[string]any{"deadline_ms": time.Now().Add(-time.Second).UnixMilli()}, record{MessageID: "m1", Body: body, Attempts: 1})[0]
 	if !got.Released || !got.KeepsTries || got.ReleaseDelay != nil || ran.Load() != 0 {
 		t.Fatalf("outcome %+v, ran %d", got, ran.Load())
+	}
+}
+
+func TestJobCutShortByTheBatchIsReleasedKeepingItsTries(t *testing.T) {
+	app, sent := queueApp(t, nil)
+	body := dispatch(t, app, sent, testJob{Mode: "slow"})
+
+	// Its last try, and far less time than its own 60s timeout.
+	got := deliver(t, app, map[string]any{"deadline_ms": time.Now().Add(2 * time.Second).UnixMilli()}, record{MessageID: "m1", Body: body, Attempts: 2})[0]
+	if !got.Released || !got.KeepsTries || got.Failed || ran.Load() != 1 || failedRuns.Load() != 0 {
+		t.Fatalf("outcome %+v, ran %d, Failed ran %d times", got, ran.Load(), failedRuns.Load())
+	}
+}
+
+func TestJobStoppingWithAWrappedContextErrorIsReleasedToo(t *testing.T) {
+	app, sent := queueApp(t, nil)
+	body := dispatch(t, app, sent, testJob{Mode: "wrapped"})
+
+	got := deliver(t, app, map[string]any{"deadline_ms": time.Now().Add(2 * time.Second).UnixMilli()}, record{MessageID: "m1", Body: body, Attempts: 2})[0]
+	if !got.Released || !got.KeepsTries || failedRuns.Load() != 0 {
+		t.Fatalf("outcome %+v, Failed ran %d times", got, failedRuns.Load())
+	}
+}
+
+func TestJobsOwnTimeoutStillFailsTheAttempt(t *testing.T) {
+	app, sent := queueApp(t, nil)
+	body := dispatch(t, app, sent, testJob{Mode: "short"})
+
+	// Its own 500ms timeout ends it long before the batch's cutoff.
+	got := deliver(t, app, map[string]any{"deadline_ms": time.Now().Add(20 * time.Second).UnixMilli()}, record{MessageID: "m1", Body: body, Attempts: 2})[0]
+	if !got.Failed || got.Released || failedRuns.Load() != 1 {
+		t.Fatalf("outcome %+v, Failed ran %d times", got, failedRuns.Load())
 	}
 }
 
