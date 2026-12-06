@@ -160,6 +160,7 @@ func (b *batch) runOne(ctx context.Context, raw json.RawMessage) (outcome, bool)
 		log.ErrorContext(ctx, "A delivered job's payload couldn't be read from the cache", bridge.ExceptionKey, err)
 		return released(id, attempts, 0), true
 	}
+	log = withJob(log, payload)
 
 	d := &delivery{queue: queueName, payload: payload, attempts: attempts}
 	// The batch's cutoff ends the job's context with a release as its
@@ -259,6 +260,21 @@ func (b *batch) sendAgain(ctx context.Context, log *slog.Logger, id string, atte
 		}
 	}
 	return deleted(id, attempts), true
+}
+
+// withJob adds the job's name and id to log under the framework's own
+// keys, so lines written outside the job's run, such as a job past its
+// deadline, still name it. A payload that doesn't decode adds nothing: the
+// worker reports it.
+func withJob(log *slog.Logger, payload []byte) *slog.Logger {
+	var job struct {
+		Job string `json:"job"`
+		ID  string `json:"id"`
+	}
+	if json.Unmarshal(payload, &job) != nil || job.Job == "" {
+		return log
+	}
+	return log.With("job", job.Job, "job_id", job.ID)
 }
 
 // queueName is the queue's name as the application dispatches to it: the

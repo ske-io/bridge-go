@@ -463,8 +463,15 @@ func TestJobIgnoringItsDeadlineEndsTheProcessUnanswered(t *testing.T) {
 	if strings.Contains(res.Body.String(), "outcomes") {
 		t.Fatalf("a batch was answered: %s", res.Body)
 	}
-	if !strings.Contains(app.logs.String(), "CRITICAL") && !strings.Contains(app.logs.String(), "still running") {
-		t.Fatalf("no critical line: %q", app.logs.String())
+	var critical map[string]any
+	for line := range strings.Lines(app.logs.String()) {
+		if strings.Contains(line, "still running") {
+			_ = json.Unmarshal([]byte(line), &critical)
+		}
+	}
+	ctx, _ := critical["context"].(map[string]any)
+	if critical["level_name"] != "CRITICAL" || ctx["job"] != "test.job" || ctx["job_id"] == nil || ctx["job_id"] == "" {
+		t.Fatalf("the critical line doesn't name the job: %q", app.logs.String())
 	}
 }
 
