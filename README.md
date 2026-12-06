@@ -20,6 +20,8 @@ Your server listens on `PORT`; the platform's entry process forwards requests to
 package main
 
 import (
+	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -31,10 +33,16 @@ func main() {
 	slog.SetDefault(slog.New(bridge.LogHandler(nil)))
 
 	jobs := bridge.NewJobs()
-	defineJobs(jobs)
+	if err := jobs.Define("welcome-email", func(ctx context.Context, job bridge.Job) error {
+		return nil // send the mail
+	}); err != nil {
+		panic(err)
+	}
 
 	app := http.NewServeMux()
-	app.HandleFunc("GET /{$}", home)
+	app.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "hello")
+	})
 
 	root := http.NewServeMux()
 	root.Handle(bridge.Prefix, bridge.Handler(bridge.WithJobs(jobs)))
@@ -72,7 +80,7 @@ Each function takes its own option type, so an option that doesn't apply is a co
 - `GET /__ske/health` answers `200 {"status":"ok"}`. It is the readiness check the platform probes before it sends traffic to a new instance, and the one route here that outside traffic may reach.
 - `POST /__ske/queue` runs the jobs the platform delivers (see [Jobs](#jobs)). It answers only requests carrying the platform's internal header, which the platform strips from every outside request; anything else gets 404, as does every other path under `/__ske/`. A body larger than a batch can be (16 MiB: ten messages of SQS's largest size, with room for JSON escaping) is refused with 413.
 
-Both answer only on the platform.
+Off the platform the health route still answers, and the queue route answers 404.
 
 Commands and scheduled runs are processes the platform starts in the container; neither has a route.
 
@@ -87,12 +95,16 @@ On the platform, `bridge.Forwarded()` trusts exactly that one hop: it hands your
 Turn maintenance mode on for an environment in the SKE dashboard. The platform redeploys it with `MAINTENANCE_MODE=true`, and `bridge.Maintenance()` answers every web request `503 Service Unavailable` with your maintenance page, or a minimal page when you have none. Your page is `views/503.html`, else `public/503.html`, from the app's working directory, read once; or name it:
 
 ```go
-bridge.Maintenance(bridge.WithMaintenancePage("templates/maintenance.html"))
-bridge.Maintenance(bridge.WithMaintenancePageFunc(func(r *http.Request) ([]byte, error) {
+maintenance := bridge.Maintenance(bridge.WithMaintenancePage("templates/maintenance.html"))
+
+// or render it yourself:
+maintenance = bridge.Maintenance(bridge.WithMaintenancePageFunc(func(r *http.Request) ([]byte, error) {
 	var buf bytes.Buffer
 	err := tmpl.ExecuteTemplate(&buf, "maintenance.html", nil)
 	return buf.Bytes(), err
 }))
+
+root.Handle("/", maintenance(app))
 ```
 
 A page function that returns an error falls back to the minimal page. The readiness check, queued jobs and commands keep working, and so do requests the platform sends with its internal header, such as warmup requests. Visitors from the environment's access list are let in too: the platform marks their requests with a header carrying a token only it and your app know. Scheduled entries are skipped, except those marked to run anyway (see [Schedule](#schedule)).
