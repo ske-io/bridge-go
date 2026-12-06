@@ -24,11 +24,32 @@ type Package struct {
 	// exit ends the process when a job runs past its time and ignores its
 	// context (exits with status 1; recorded in tests).
 	exit func()
+	// maintenanceExcept are the paths that keep answering during the
+	// platform's maintenance mode.
+	maintenanceExcept []string
+}
+
+// Option configures the package.
+type Option func(*Package)
+
+// WithMaintenanceExcept keeps paths answering while the platform has the
+// environment in maintenance mode, such as webhooks/*: patterns as the
+// framework's PreventRequestsDuringMaintenance takes them in Except, where
+// "*" matches any characters. Its own Except paths apply to the down
+// command only, since the package can't see them.
+func WithMaintenanceExcept(patterns ...string) Option {
+	return func(p *Package) { p.maintenanceExcept = append(p.maintenanceExcept, patterns...) }
 }
 
 // New returns the package.
-func New() *Package {
-	return &Package{stderr: os.Stderr, exit: func() { os.Exit(1) }}
+func New(opts ...Option) *Package {
+	p := &Package{stderr: os.Stderr, exit: func() { os.Exit(1) }}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(p)
+		}
+	}
+	return p
 }
 
 // Register registers the platform's internal routes, and on the platform
@@ -36,9 +57,10 @@ func New() *Package {
 // trust to the platform:
 //
 //   - Queue: the default connection becomes sqs when SQS_PREFIX is set,
-//     unless the platform's environment sets QUEUE_CONNECTION, so jobs dispatched with the framework's own
-//     API go to the environment's queues, and the platform delivers them
-//     to /__ske/queue, where the framework's worker runs them.
+//     unless the platform's environment sets QUEUE_CONNECTION, so jobs
+//     dispatched with the framework's own API go to the environment's
+//     queues, and the platform delivers them to /__ske/queue, where the
+//     framework's worker runs them.
 //   - Mail: an smtp mailer sends through the environment's mail service,
 //     which the platform selects with MAIL_MAILER=smtp.
 //   - Logs: the application's log records are written to stderr as the
@@ -61,7 +83,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		if platform {
 			m.Proxies = append(m.Proxies, "127.0.0.1", "::1")
 			if bridge.MaintenanceActive() {
-				addMaintenance(m)
+				addMaintenance(m, p.maintenanceExcept)
 			}
 		}
 	})

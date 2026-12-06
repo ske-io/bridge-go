@@ -41,24 +41,28 @@ const (
 //
 //   - The platform's own requests (the verified internal header), such as
 //     a warmup.
+//
 //   - Visitors the platform lets through from the environment's access
 //     list, which it marks with the SKE-Maintenance-Bypass header carrying
 //     SKE_MAINTENANCE_BYPASS_TOKEN. Without a token the header opens
 //     nothing.
+//
 //   - Whoever has MAINTENANCE_MODE_SECRET, as with the down command's
 //     secret: visiting /<secret> sets the framework's bypass cookie and
 //     redirects to /; the cookie lets that browser in for 12 hours.
 //
-// The application's own Except paths of PreventRequestsDuringMaintenance
-// apply to the down command only.
+//   - The paths given to WithMaintenanceExcept. The application's own
+//     Except paths of PreventRequestsDuringMaintenance apply to the down
+//     command only: the package can't see them.
 type platformMaintenance struct {
 	secret, token string
+	except        []string
 }
 
 // addMaintenance puts platform maintenance mode in the global stack, just
 // before the framework's own, or last when the application took that out.
-func addMaintenance(m *laravel.Middleware) {
-	mw := platformMaintenance{secret: os.Getenv("MAINTENANCE_MODE_SECRET"), token: os.Getenv("SKE_MAINTENANCE_BYPASS_TOKEN")}
+func addMaintenance(m *laravel.Middleware, except []string) {
+	mw := platformMaintenance{secret: os.Getenv("MAINTENANCE_MODE_SECRET"), token: os.Getenv("SKE_MAINTENANCE_BYPASS_TOKEN"), except: except}
 	framework := reflect.TypeFor[middleware.PreventRequestsDuringMaintenance]()
 	at := slices.IndexFunc(m.Global, func(x web.Middleware) bool { return reflect.TypeOf(x) == framework })
 	if at < 0 {
@@ -69,7 +73,7 @@ func addMaintenance(m *laravel.Middleware) {
 }
 
 func (m platformMaintenance) Handle(r *web.Request, next web.Next) *web.Response {
-	if isInternal(r.Request) {
+	if isInternal(r.Request) || r.Is(m.except...) {
 		return next(r)
 	}
 	if m.token != "" {

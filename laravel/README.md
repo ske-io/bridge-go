@@ -37,7 +37,7 @@ When the environment has queues (`SQS_PREFIX` is set), `sqs` becomes the default
 - A job that fails with tries left, or releases itself, is delivered again after its backoff or delay.
 - A job that fails for good runs its `Failed` method and is recorded in `failed_jobs`, as with `queue:work`. Without a database to record it in, the platform keeps the message in the queue's dead-letter queue.
 
-Keep each job's `Timeout` below the queue's timeout: a job still running when its batch runs out of time is stopped and counts as a failed attempt. A job that ignores its context past that point ends the process, and the platform delivers the batch again. Set the environment's queue tries at least as high as your jobs' `Tries`, since the queue's dead-letter policy counts deliveries too.
+A job still running when its batch runs out of time has its context cancelled. If it stops with the context's error (wrapped or not) it is put back rather than failed, without its `Failed` hooks, and runs again in a later delivery. The platform still counts that delivery as an attempt, so a job cut short on its last try fails for good when it comes back. A job that ignores its context past that point ends the process, and the platform delivers the batch again. The job's own `Timeout` still makes a failed attempt, as with `queue:work`. Set the environment's queue tries at least as high as your jobs' `Tries`, since the queue's dead-letter policy counts deliveries too.
 
 Large payloads kept in the cache (`SQS_OVERFLOW_ENABLED`) and jobs delayed by more than SQS's 15 minutes work as they do with the framework's own SQS driver.
 
@@ -61,7 +61,13 @@ The application's log records are written to stderr as the platform's JSON lines
 
 ## Maintenance mode
 
-Turn maintenance mode on from the dashboard, not with `down`: each instance has its own filesystem. Visitors then get your application's 503 error page. `MAINTENANCE_MODE_SECRET` works like `down --secret`: visiting `/<secret>` lets that browser in for 12 hours. Addresses on the environment's access list get through as well. The `Except` paths of the framework's maintenance middleware apply to `down` only.
+Turn maintenance mode on from the dashboard, not with `down`: each instance has its own filesystem. Visitors then get your application's 503 error page. `MAINTENANCE_MODE_SECRET` works like `down --secret`: visiting `/<secret>` lets that browser in for 12 hours. Addresses on the environment's access list get through as well.
+
+The `Except` paths of the framework's maintenance middleware apply to `down` only. To keep paths open during the platform's maintenance mode, such as webhooks, give them to the package:
+
+```go
+bridgelaravel.New(bridgelaravel.WithMaintenanceExcept("webhooks/*"))
+```
 
 ## Behind the platform
 

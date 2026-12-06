@@ -3,6 +3,10 @@ package bridgelaravel
 import (
 	"net/http"
 	"testing"
+
+	"go.laravel.com/config"
+	"go.laravel.com/routing"
+	weblib "go.laravel.com/web"
 )
 
 // maintenanceApp is an application on the platform in maintenance mode,
@@ -70,6 +74,24 @@ func TestMaintenanceLetsThroughThePlatformsAccessList(t *testing.T) {
 	}
 	if res := app.do(http.MethodGet, "/", "", http.Header{"Ske-Maintenance-Bypass": {"wrong"}}); res.Code != http.StatusServiceUnavailable {
 		t.Fatalf("with a wrong token: %d, want 503", res.Code)
+	}
+}
+
+func TestMaintenanceKeepsTheApplicationsExceptPathsOpen(t *testing.T) {
+	onPlatform(t)
+	t.Setenv("MAINTENANCE_MODE", "true")
+	options := laravelOptions()
+	web := options.Routes.Web
+	options.Routes.Web = func(route *routing.Router, cfg *config.Config) {
+		web(route, cfg)
+		route.Get("/webhooks/stripe", func(r *weblib.Request) *weblib.Response { return weblib.HTML("hook") })
+	}
+	app := newAppWith(t, map[string]string{"APP_URL": "http://127.0.0.1:8000"}, options, WithMaintenanceExcept("webhooks/*"))
+	if res := app.do(http.MethodGet, "/webhooks/stripe", "", nil); res.Code != http.StatusOK {
+		t.Fatalf("except path: %d, want 200", res.Code)
+	}
+	if res := app.do(http.MethodGet, "/", "", nil); res.Code != http.StatusServiceUnavailable {
+		t.Fatalf("other path: %d, want 503", res.Code)
 	}
 }
 
