@@ -70,11 +70,15 @@ func New(opts ...Option) *Package {
 //     mode, visitors get the application's 503 error page.
 //   - Proxies: the platform's entry process, the one proxy hop in front of
 //     the application, is trusted for X-Forwarded-* headers.
+//   - Hosts: the host checks trust every host the environment answers on
+//     (SKE_HOSTS: its own host and custom domains), not only APP_URL's,
+//     unless the application or an earlier package set its own hosts.
 //
 // Off the platform it registers the internal routes only: health answers,
 // and the rest of /__ske/ answers 404.
 func (p *Package) Register(app *laravel.Registrar) error {
 	platform := bridge.OnPlatform()
+	hosts, appURL := app.Env().String(hostsVariable, ""), app.Config().App.URL
 	app.Middleware(func(m *laravel.Middleware) {
 		// First of all: the platform's requests to the internal routes
 		// come from a loopback host that host checks refuse, and must not
@@ -82,6 +86,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		m.Global.Prepend(internalRoutes{p: p})
 		if platform {
 			m.Proxies = append(m.Proxies, "127.0.0.1", "::1")
+			trustPlatformHosts(m, hosts, appURL)
 			if bridge.MaintenanceActive() {
 				addMaintenance(m, p.maintenanceExcept)
 			}

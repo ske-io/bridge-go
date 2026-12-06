@@ -72,3 +72,5 @@ bridgelaravel.New(bridgelaravel.WithMaintenanceExcept("webhooks/*"))
 ## Behind the platform
 
 The platform's entry process is trusted as the one proxy in front of the application, so `X-Forwarded-*` headers give the client's address and scheme. The platform's internal routes (`/__ske/`) are answered before the application's global middleware, including its host checks.
+
+The environment answers on more hosts than `APP_URL` names: its own platform host and each custom domain. The package gives the framework's `TrustHosts` all of them, from `SKE_HOSTS`, alongside `APP_URL`'s host and its subdomains. Hosts you set yourself, with `m.Replace(middleware.TrustHosts{Hosts: ...})` in your `Middleware` option, replace that list.
