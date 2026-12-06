@@ -1,0 +1,68 @@
+# go.ske.io/bridge/laravel
+
+Runs a [Laravel Go](https://go.laravel.com) application on SKE with the framework's own jobs and scheduler.
+
+## Install
+
+```bash
+go get go.ske.io/bridge/laravel
+```
+
+Go 1.27 or later, and `go.laravel.com` v0.2.x. The framework is in beta: each new release is tested before this package supports it.
+
+## Add the package
+
+```go
+import bridgelaravel "go.ske.io/bridge/laravel"
+
+laravel.Options{
+	Packages: []laravel.Package{bridgelaravel.New()},
+	// ...
+}
+```
+
+That is all the wiring. Off the platform the package answers `/__ske/health` and changes nothing else.
+
+## Jobs
+
+Dispatch jobs with the framework's own API:
+
+```go
+queue.Dispatch(r, mails.SendWelcome{UserID: user.ID})
+```
+
+When the environment has queues (`SQS_PREFIX` is set), `sqs` becomes the default queue connection, unless the environment sets `QUEUE_CONNECTION` in its variables on the platform (a value in a `.env` file doesn't count). The platform delivers each message to `/__ske/queue`, where the framework's worker runs it as `queue:work` would: the job's `Tries`, `Backoff`, `Timeout`, middleware, chains, batches and `Failed` method all apply.
+
+- A job that succeeds, or deletes itself, is acknowledged.
+- A job that fails with tries left, or releases itself, is delivered again after its backoff or delay.
+- A job that fails for good runs its `Failed` method and is recorded in `failed_jobs`, as with `queue:work`. Without a database to record it in, the platform keeps the message in the queue's dead-letter queue.
+
+Keep each job's `Timeout` below the queue's timeout: a job still running when its batch runs out of time is stopped and counts as a failed attempt. A job that ignores its context past that point ends the process, and the platform delivers the batch again. Set the environment's queue tries at least as high as your jobs' `Tries`, since the queue's dead-letter policy counts deliveries too.
+
+Large payloads kept in the cache (`SQS_OVERFLOW_ENABLED`) and jobs delayed by more than SQS's 15 minutes work as they do with the framework's own SQS driver.
+
+## Scheduler
+
+Use the framework's scheduler. Set the environment's scheduler command to:
+
+```
+app schedule:run
+```
+
+The platform runs it every minute, and it runs the tasks due in that minute.
+
+## Mail
+
+When the environment has a mail service, the platform sets `MAIL_MAILER=smtp`, and the package adds an `smtp` mailer that sends through it.
+
+## Logs
+
+The application's log records are written to stderr as the platform's JSON lines, with the request's id, so the logs page shows their level and context. `LOG_LEVEL` still applies. Set `SKE_LOG_FORMAT=plain` to keep the framework's own channels.
+
+## Maintenance mode
+
+Turn maintenance mode on from the dashboard, not with `down`: each instance has its own filesystem. Visitors then get your application's 503 error page. `MAINTENANCE_MODE_SECRET` works like `down --secret`: visiting `/<secret>` lets that browser in for 12 hours. Addresses on the environment's access list get through as well. The `Except` paths of the framework's maintenance middleware apply to `down` only.
+
+## Behind the platform
+
+The platform's entry process is trusted as the one proxy in front of the application, so `X-Forwarded-*` headers give the client's address and scheme. The platform's internal routes (`/__ske/`) are answered before the application's global middleware, including its host checks.

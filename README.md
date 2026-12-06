@@ -4,6 +4,8 @@ Runs a Go web application on SKE: it answers the platform's internal routes insi
 
 Everything is inert off the platform (when neither `SKE_PROJECT_TYPE` nor `SKE_ENVIRONMENT` is set), so the package is safe to use unconditionally. It keeps no global state and never reads `os.Args`: jobs and schedules are values you make and pass in.
 
+For a [Laravel Go](https://go.laravel.com) application, use [`go.ske.io/bridge/laravel`](laravel/README.md) instead: it fits the framework's own jobs, scheduler, mail, logs and maintenance mode to the platform.
+
 ## Install
 
 ```bash
