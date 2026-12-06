@@ -58,8 +58,9 @@ func (c *handlerConfig) serveQueue(w http.ResponseWriter, r *http.Request) {
 
 	outcomes, answered := c.runBatch(r.Context(), req.Records, req.Options, received)
 	if !answered {
-		// The process is ending (see the runner): nothing of the batch is
-		// answered, so nothing in it is settled.
+		// The process is ending (see the runner), or the platform gave up
+		// on the request: nothing of the batch is answered, so nothing in
+		// it is settled.
 		return
 	}
 	writeJSON(w, r, http.StatusOK, queueAnswer{Processed: len(outcomes), Outcomes: outcomes})

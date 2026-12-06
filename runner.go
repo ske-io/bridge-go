@@ -110,6 +110,12 @@ func (c *handlerConfig) runBatch(ctx context.Context, records []json.RawMessage,
 
 	outcomes = make([]queueOutcome, 0, len(records))
 	for _, record := range records {
+		// The platform gave up on the request (the connection is gone):
+		// nothing can be answered, so start nothing more. The batch is
+		// delivered again.
+		if ctx.Err() != nil {
+			return nil, false
+		}
 		outcome, ok := c.runOne(ctx, record, p)
 		if !ok {
 			return nil, false
@@ -171,9 +177,10 @@ func (c *handlerConfig) runOne(ctx context.Context, raw json.RawMessage, p batch
 		select {
 		case jobErr = <-done:
 		case <-time.After(grace):
+			// Deferred, so the process ends even when the logger fails.
+			defer c.exit()
 			log.Log(ctx, LevelCritical, "A job is still running past its time limit; ending the process so the platform delivers the batch again",
 				"over_ms", grace.Milliseconds())
-			c.exit()
 			return queueOutcome{}, false
 		}
 	}

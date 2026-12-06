@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -263,4 +264,53 @@ func (s *syncBuffer) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.b.String()
+}
+
+// panickingHandler is a slog handler whose every record panics.
+type panickingHandler struct{ slog.Handler }
+
+func (panickingHandler) Enabled(context.Context, slog.Level) bool  { return true }
+func (panickingHandler) Handle(context.Context, slog.Record) error { panic("log sink down") }
+func (h panickingHandler) WithAttrs([]slog.Attr) slog.Handler      { return h }
+func (h panickingHandler) WithGroup(string) slog.Handler           { return h }
+
+func TestAStuckHandlerEndsTheProcessEvenWhenTheLoggerPanics(t *testing.T) {
+	onPlatform(t)
+	release := make(chan struct{})
+	defer close(release)
+	exited := make(chan struct{}, 1)
+	jobs := NewJobs()
+	define(t, jobs, "stuck", func(context.Context, Job) error { <-release; return nil })
+	h := Handler(WithJobs(jobs), WithLogger(slog.New(panickingHandler{})), withExit(func() { exited <- struct{}{} }))
+
+	body := batchBody([]map[string]any{rec("a", "stuck", 1, 1)}, map[string]any{"timeout": 2, "deadline_ms": ms(time.Now().Add(time.Minute))})
+	func() {
+		defer func() { _ = recover() }()
+		do(t, h, "POST", "/__ske/queue", body, internal)
+	}()
+	select {
+	case <-exited:
+	default:
+		t.Fatal("the process was not ended")
+	}
+}
+
+func TestNoJobStartsOnceTheQueueRequestIsGone(t *testing.T) {
+	onPlatform(t)
+	jobs := NewJobs()
+	ctx, cancel := context.WithCancel(context.Background())
+	define(t, jobs, "first", func(context.Context, Job) error { cancel(); return nil })
+	define(t, jobs, "second", func(context.Context, Job) error { t.Error("a job started after the request was gone"); return nil })
+	h := Handler(WithJobs(jobs), withExit(func() { t.Error("the process was ended") }))
+
+	body := batchBody([]map[string]any{rec("a", "first", 1, 1), rec("b", "second", 1, 1)}, map[string]any{"timeout": 30, "deadline_ms": ms(time.Now().Add(time.Minute))})
+	req := httptest.NewRequest("POST", "/__ske/queue", strings.NewReader(body)).WithContext(ctx)
+	for k, v := range internal {
+		req.Header.Set(k, v)
+	}
+	res := httptest.NewRecorder()
+	h.ServeHTTP(res, req)
+	if res.Body.Len() != 0 {
+		t.Fatalf("answered a request that was gone: %s", res.Body.String())
+	}
 }
