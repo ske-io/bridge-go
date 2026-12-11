@@ -155,6 +155,34 @@ if m, ok := bridge.MailTransport(); ok {
 
 `MailTransport()` returns the service as an `SMTP` value: `Host`, `Port`, `ImplicitTLS`, `StartTLS`, `Username` and `Password`, for any mail library, with `Addr()` (`host:port`) and `Auth()` (the login as `net/smtp` takes it, nil when there is none) for `net/smtp`. Use it in place of your own settings: the service is attached to keep mail from going out, and your real server would let it out. With `MAIL_ENCRYPTION` empty there is no TLS and no login, whatever `MAIL_USERNAME` says; with `ssl` or `smtps` the client speaks TLS from the first byte, and with any other value it must upgrade with STARTTLS, so a login is never sent in the clear. With TLS the login is kept. `net/smtp`'s `SendMail` upgrades with STARTTLS whenever a server offers it; a library that can turn that off should when neither TLS field is set. Without the service, and off the platform, `ok` is false. Mail your app sends through a provider's API is left to your app.
 
+## Cache keys
+
+A preview or a clone of an environment reaches the same cache store as the environment it was copied from. The platform sets `SKE_CACHE_PREFIX` there (`<environment>:cache:`) so its keys stay apart from the source's, and `bridge.CachePrefix()` returns it, or `""` when the platform sets none: on an environment that is not a preview or a clone, and off the platform. Put it in front of every cache key your app writes. An app that doesn't reads and writes the same cache keys as the environment it was copied from.
+
+go-redis has no option that prefixes every key, so add the prefix where you build keys:
+
+```go
+prefix := bridge.CachePrefix()
+
+err := rdb.Set(ctx, prefix+"user:42", value, time.Hour).Err()
+val, err := rdb.Get(ctx, prefix+"user:42").Result()
+iter := rdb.Scan(ctx, 0, prefix+"user:*", 100).Iterator()
+```
+
+## App secret
+
+`bridge.AppSecret()` returns `APP_SECRET`, the secret to sign sessions, cookies and tokens with. The platform sets a random one (base64) in every new environment, and keeps the value when you set it yourself. Every preview and clone gets a fresh one, so sessions and tokens signed in the environment it was copied from are not valid there. Other secrets you set by hand are copied as they are.
+
+```go
+secret := bridge.AppSecret()
+if secret == "" {
+	log.Fatal("APP_SECRET is not set")
+}
+store := sessions.NewCookieStore([]byte(secret))
+```
+
+Off the platform it returns `APP_SECRET` from your environment, or `""` when it is unset; refuse to start without one, as above, and set `APP_SECRET` for local development.
+
 ## Jobs
 
 ```go

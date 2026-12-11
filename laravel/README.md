@@ -51,6 +51,12 @@ app schedule:run
 
 The platform runs it every minute, and it runs the tasks due in that minute.
 
+## Cache and app key
+
+When the platform gives the environment its own cache key prefix (`SKE_CACHE_PREFIX`, set on previews and clones), the package makes it the framework's cache prefix, in place of `CACHE_PREFIX`, so the copy doesn't read or write the cache keys of the environment it was copied from.
+
+Previews and clones get a fresh `APP_SECRET`, but the framework encrypts cookies and sessions with `APP_KEY`, which is copied from the source like your other variables. If sessions must not carry over, set a new `APP_KEY` on the preview or clone.
+
 ## Mail
 
 When the environment has a mail service, the platform sets `MAIL_MAILER=smtp`, and the package adds an `smtp` mailer that sends through it.
