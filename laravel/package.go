@@ -61,6 +61,10 @@ func New(opts ...Option) *Package {
 //     dispatched with the framework's own API go to the environment's
 //     queues, and the platform delivers them to /__ske/queue, where the
 //     framework's worker runs them.
+//   - Cache: when the platform gives the environment its own cache key
+//     prefix (SKE_CACHE_PREFIX, set on previews and clones), it replaces
+//     the cache prefix, even one set with CACHE_PREFIX, since a value copied
+//     from the source environment would share its keys.
 //   - Mail: an smtp mailer sends through the environment's mail service,
 //     which the platform selects with MAIL_MAILER=smtp.
 //   - Logs: the application's log records are written to stderr as the
@@ -96,6 +100,7 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		return nil
 	}
 	useSQS(app)
+	useCachePrefix(app)
 	if smtp, ok := bridge.MailTransport(); ok {
 		app.Mailer("smtp", mailTransport{smtp: smtp})
 	}
@@ -114,5 +119,15 @@ func useSQS(app *laravel.Registrar) {
 	}
 	if _, ok := app.Config().Queue.Connections["sqs"]; ok {
 		app.Config().Queue.Default = "sqs"
+	}
+}
+
+// useCachePrefix makes the platform's cache key prefix the application's
+// when it sets one. It reads SKE_CACHE_PREFIX from the process environment
+// (a .env file can't set it), and a CACHE_PREFIX copied from the source
+// environment does not win over it.
+func useCachePrefix(app *laravel.Registrar) {
+	if prefix := os.Getenv("SKE_CACHE_PREFIX"); prefix != "" {
+		app.Config().Cache.Prefix = prefix
 	}
 }

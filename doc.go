@@ -20,6 +20,8 @@
 //     [RunSchedule] run scheduled entries from the app's own command.
 //   - [LogHandler] is a log/slog handler writing the platform's JSON lines.
 //   - [MailTransport] is the platform's SMTP service.
+//   - [CachePrefix] and [AppSecret] are the cache key prefix and the signing
+//     secret the platform sets.
 //
 // The package keeps no global state: jobs and schedules are values the
 // application makes and passes in, and it never reads os.Args.

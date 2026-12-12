@@ -103,3 +103,19 @@ func ExampleMailTransport() {
 		_ = smtp.SendMail(m.Addr(), m.Auth(), "app@example.com", []string{"user@example.com"}, msg)
 	}
 }
+
+func ExampleCachePrefix() {
+	// Every cache key the app writes starts with the environment's prefix,
+	// so a preview or a clone keeps its keys apart from the source's.
+	key := bridge.CachePrefix() + "user:42"
+	_ = key
+}
+
+func ExampleAppSecret() {
+	secret := bridge.AppSecret()
+	if secret == "" {
+		slog.Error("APP_SECRET is not set")
+		os.Exit(1)
+	}
+	_ = []byte(secret) // sign sessions, cookies and tokens with it
+}
