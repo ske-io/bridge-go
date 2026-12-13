@@ -119,3 +119,31 @@ func ExampleAppSecret() {
 	}
 	_ = []byte(secret) // sign sessions, cookies and tokens with it
 }
+
+func ExampleDatabasePreparedStatements() {
+	// The platform sets this when the database is reached through a
+	// transaction pooler.
+	os.Setenv("SKE_DATABASE_PREPARED_STATEMENTS", "false")
+	defer os.Unsetenv("SKE_DATABASE_PREPARED_STATEMENTS")
+
+	fmt.Println(bridge.DatabasePreparedStatements())
+	// Output: false
+}
+
+func ExamplePgxDatabaseURL() {
+	os.Setenv("SKE_DATABASE_PREPARED_STATEMENTS", "false")
+	defer os.Unsetenv("SKE_DATABASE_PREPARED_STATEMENTS")
+
+	// pgxpool.New(ctx, bridge.PgxDatabaseURL(os.Getenv("DATABASE_URL")))
+	fmt.Println(bridge.PgxDatabaseURL("postgresql://app:secret@db.example.com:6543/app?sslmode=require"))
+	// Output: postgresql://app:secret@db.example.com:6543/app?sslmode=require&default_query_exec_mode=exec
+}
+
+func ExamplePqDatabaseURL() {
+	os.Setenv("SKE_DATABASE_PREPARED_STATEMENTS", "false")
+	defer os.Unsetenv("SKE_DATABASE_PREPARED_STATEMENTS")
+
+	// sql.Open("postgres", bridge.PqDatabaseURL(os.Getenv("DATABASE_URL")))
+	fmt.Println(bridge.PqDatabaseURL("postgresql://app:secret@db.example.com:6543/app?sslmode=require"))
+	// Output: postgresql://app:secret@db.example.com:6543/app?sslmode=require&binary_parameters=yes
+}

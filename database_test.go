@@ -23,13 +23,15 @@ func TestDatabaseURLHelpersAddTheDriversSettingWhenPreparesAreOff(t *testing.T) 
 	t.Setenv("SKE_DATABASE_PREPARED_STATEMENTS", "false")
 
 	for in, want := range map[string]string{
-		"postgres://u:p%2F@h:6543/db":                             "postgres://u:p%2F@h:6543/db?default_query_exec_mode=exec",
-		"postgresql://u:p@h/db?sslmode=require":                   "postgresql://u:p@h/db?sslmode=require&default_query_exec_mode=exec",
-		"postgres://u:p@h/db?":                                    "postgres://u:p@h/db?default_query_exec_mode=exec",
-		"postgres://u:p@h/db?sslmode=require#x":                   "postgres://u:p@h/db?sslmode=require&default_query_exec_mode=exec#x",
-		"postgres://h/db?default_query_exec_mode=simple_protocol": "postgres://h/db?default_query_exec_mode=simple_protocol",
-		"host=h dbname=db":                                        "host=h dbname=db default_query_exec_mode=exec",
-		"host=h default_query_exec_mode=cache_describe":           "host=h default_query_exec_mode=cache_describe",
+		"postgres://u:p%2F@h:6543/db":                                         "postgres://u:p%2F@h:6543/db?default_query_exec_mode=exec",
+		"postgresql://u:p@h/db?sslmode=require":                               "postgresql://u:p@h/db?sslmode=require&default_query_exec_mode=exec",
+		"postgres://u:p@h/db?":                                                "postgres://u:p@h/db?default_query_exec_mode=exec",
+		"postgres://u:p@h/db?sslmode=require#x":                               "postgres://u:p@h/db?sslmode=require&default_query_exec_mode=exec#x",
+		"postgres://h/db?default_query_exec_mode=simple_protocol":             "postgres://h/db?default_query_exec_mode=simple_protocol",
+		"postgres://h/db?options=a;b&default_query_exec_mode=simple_protocol": "postgres://h/db?options=a;b&default_query_exec_mode=simple_protocol",
+		"postgres://h/db?options=a;b":                                         "postgres://h/db?options=a;b&default_query_exec_mode=exec",
+		"host=h dbname=db":                                                    "host=h dbname=db default_query_exec_mode=exec",
+		"host=h default_query_exec_mode=cache_describe":                       "host=h default_query_exec_mode=cache_describe",
 		"": "",
 	} {
 		if got := PgxDatabaseURL(in); got != want {
@@ -40,8 +42,17 @@ func TestDatabaseURLHelpersAddTheDriversSettingWhenPreparesAreOff(t *testing.T) 
 	if got := PqDatabaseURL("postgres://u:p@h/db?sslmode=require"); got != "postgres://u:p@h/db?sslmode=require&binary_parameters=yes" {
 		t.Errorf("PqDatabaseURL() = %q, want binary_parameters=yes added", got)
 	}
-	if got := PqDatabaseURL("postgres://h/db?binary_parameters=no"); got != "postgres://h/db?binary_parameters=no" {
-		t.Errorf("PqDatabaseURL() = %q, want the application's own binary_parameters kept", got)
+	for in, want := range map[string]string{
+		"postgres://h/db?binary_parameters=no":             "postgres://h/db?binary_parameters=no",
+		"host=h dbname=db sslmode=require":                 "host=h dbname=db sslmode=require binary_parameters=yes",
+		"host=h binary_parameters=no":                      "host=h binary_parameters=no",
+		"postgres://u:p@[2001:db8::1]:6543/db":             "postgres://u:p@[2001:db8::1]:6543/db?binary_parameters=yes",
+		"postgres://u:p@[::1]/db?sslmode=verify-full":      "postgres://u:p@[::1]/db?sslmode=verify-full&binary_parameters=yes",
+		"postgres://h/db?options=a;b&binary_parameters=no": "postgres://h/db?options=a;b&binary_parameters=no",
+	} {
+		if got := PqDatabaseURL(in); got != want {
+			t.Errorf("PqDatabaseURL(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
