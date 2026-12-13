@@ -183,6 +183,32 @@ store := sessions.NewCookieStore([]byte(secret))
 
 Off the platform it returns `APP_SECRET` from your environment, or `""` when it is unset; refuse to start without one, as above, and set `APP_SECRET` for local development.
 
+## Database
+
+The platform sets `DATABASE_URL` for the environment's database. When that database is reached through a transaction pooler, it also sets `SKE_DATABASE_PREPARED_STATEMENTS=false`: the pooler runs each transaction on any of its server connections, so a statement prepared under a name on one connection is missing on the next, and queries fail with "prepared statement does not exist" or "already exists". Pass the URL through the helper for your driver, which adds the driver's own setting when the variable is `false` (or `0`, `off`, `no`) and returns the URL unchanged otherwise:
+
+| Driver | Helper | Adds |
+|---|---|---|
+| pgx (`pgx.Connect`, `pgxpool.New`, `database/sql` through `pgx/v5/stdlib`) | `bridge.PgxDatabaseURL(url string) string` | `default_query_exec_mode=exec` |
+| lib/pq | `bridge.PqDatabaseURL(url string) string` | `binary_parameters=yes` |
+
+```go
+pool, err := pgxpool.New(ctx, bridge.PgxDatabaseURL(os.Getenv("DATABASE_URL")))
+
+db, err := sql.Open("postgres", bridge.PqDatabaseURL(os.Getenv("DATABASE_URL")))
+```
+
+pgx prepares and caches every query under a name by default; `exec` sends each one with the unnamed statement instead. lib/pq names no statement unless you prepare one, but by default it sends a query with parameters in two steps, which the pooler can split across two server connections; `binary_parameters=yes` sends it in one step (it also sends `[]byte` arguments as binary). Use each helper only with its own driver: the other driver passes an unknown setting to the server, which refuses the connection. Both take a URL or a `key=value` string, and keep a value your URL already sets. Statements you prepare yourself (`db.Prepare`, `conn.Prepare`) still get a name, so run each inside a transaction with its queries, or not at all.
+
+For a driver configured in code, `bridge.DatabasePreparedStatements()` is `false` when the platform turned them off:
+
+```go
+config, err := pgxpool.ParseConfig(os.Getenv("DATABASE_URL"))
+if !bridge.DatabasePreparedStatements() {
+	config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+}
+```
+
 ## Jobs
 
 ```go
