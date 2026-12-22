@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,13 +21,10 @@ import (
 
 // Maintenance mode, driven by the platform. The platform puts an
 // environment into maintenance by redeploying it with MAINTENANCE_MODE=true,
-// so every instance sees the same state. The down and up commands can't
-// work there: each instance has its own filesystem, read-only but for /tmp,
-// and is replaced on the next deploy.
+// so every instance sees the same state. The framework has no maintenance
+// mode of its own: it leaves that to the hosting platform.
 
 const (
-	// bypassCookie and bypassLifetime are the framework's, so the cookie is
-	// the one the down command's secret would set.
 	bypassCookie   = "laravel_maintenance"
 	bypassLifetime = 12 * time.Hour
 	bypassHeader   = "SKE-Maintenance-Bypass"
@@ -36,8 +32,8 @@ const (
 
 // platformMaintenance answers visitors with the application's own 503
 // error page while the platform has the environment in maintenance mode.
-// It sits where the framework's PreventRequestsDuringMaintenance does, so
-// the global middleware before it still runs. What keeps working:
+// It runs after the framework's security headers, host checks and CORS, so
+// those still apply to its answers. What keeps working:
 //
 //   - The platform's own requests (the internal header and token), such as
 //     a warmup.
@@ -47,24 +43,26 @@ const (
 //     SKE_MAINTENANCE_BYPASS_TOKEN. Without a token the header opens
 //     nothing.
 //
-//   - Whoever has MAINTENANCE_MODE_SECRET, as with the down command's
-//     secret: visiting /<secret> sets the framework's bypass cookie and
-//     redirects to /; the cookie lets that browser in for 12 hours.
+//   - Whoever has MAINTENANCE_MODE_SECRET: visiting /<secret> sets the
+//     bypass cookie and redirects to /; the cookie lets that browser in for
+//     12 hours.
 //
-//   - The paths given to WithMaintenanceExcept. The application's own
-//     Except paths of PreventRequestsDuringMaintenance apply to the down
-//     command only: the package can't see them.
+//   - The paths given to WithMaintenanceExcept.
 type platformMaintenance struct {
 	secret, token string
 	except        []string
 }
 
 // addMaintenance puts platform maintenance mode in the global stack, just
-// before the framework's own, or last when the application took that out.
+// before SpoofMethods, the first of the framework's middleware that prepares
+// a request for the application, or last when an earlier package took that
+// out.
 func addMaintenance(m *laravel.Middleware, except []string) {
 	mw := platformMaintenance{secret: os.Getenv("MAINTENANCE_MODE_SECRET"), token: os.Getenv("SKE_MAINTENANCE_BYPASS_TOKEN"), except: except}
-	framework := reflect.TypeFor[middleware.PreventRequestsDuringMaintenance]()
-	at := slices.IndexFunc(m.Global, func(x web.Middleware) bool { return reflect.TypeOf(x) == framework })
+	at := slices.IndexFunc(m.Global, func(x web.Middleware) bool {
+		_, ok := x.(middleware.SpoofMethods)
+		return ok
+	})
 	if at < 0 {
 		m.Global.Append(mw)
 		return
@@ -97,7 +95,7 @@ func (m platformMaintenance) Handle(r *web.Request, next web.Next) *web.Response
 	return web.Fail(&web.Error{Status: http.StatusServiceUnavailable})
 }
 
-// bypass is the bypass cookie's payload, in the framework's format.
+// bypass is the bypass cookie's payload.
 type bypass struct {
 	ExpiresAt int64  `json:"expires_at"`
 	MAC       string `json:"mac"`

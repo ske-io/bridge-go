@@ -33,10 +33,8 @@ type Package struct {
 type Option func(*Package)
 
 // WithMaintenanceExcept keeps paths answering while the platform has the
-// environment in maintenance mode, such as webhooks/*: patterns as the
-// framework's PreventRequestsDuringMaintenance takes them in Except, where
-// "*" matches any characters. Its own Except paths apply to the down
-// command only, since the package can't see them.
+// environment in maintenance mode, such as webhooks/*: patterns as
+// [web.Request.Is] takes them, where "*" matches any characters.
 func WithMaintenanceExcept(patterns ...string) Option {
 	return func(p *Package) { p.maintenanceExcept = append(p.maintenanceExcept, patterns...) }
 }

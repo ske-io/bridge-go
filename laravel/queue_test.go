@@ -71,6 +71,13 @@ func (testJob) Failed(ctx context.Context, err error) error {
 	return nil
 }
 
+// uniqueJob is a testJob that ignores duplicate dispatches until it is done.
+type uniqueJob struct{ testJob }
+
+func (uniqueJob) JobName() string { return "test.unique" }
+
+func (uniqueJob) JobOptions() queue.Options { return queue.Options{Tries: 2, UniqueFor: time.Hour} }
+
 func resetJobs() {
 	ran.Store(0)
 	failedRuns.Store(0)
@@ -110,7 +117,7 @@ func queueApp(t *testing.T, vars map[string]string) (*testApp, *recorder) {
 		all[k] = v
 	}
 	options := laravelOptions()
-	options.Jobs = []any{testJob{}}
+	options.Jobs = []any{testJob{}, uniqueJob{}}
 	options.QueueConnections = map[string]queue.Connection{"sqs": {Driver: sent, Queue: "default"}}
 	if all["DATABASE_URL"] != "" {
 		options.Drivers = []db.Driver{sqlite.Driver}
@@ -476,3 +483,98 @@ func TestJobIgnoringItsDeadlineEndsTheProcessUnanswered(t *testing.T) {
 }
 
 var _ laravel.Package = (*Package)(nil)
+
+func TestUniqueJobHoldsItsLockUntilItIsDone(t *testing.T) {
+	// pushes dispatches the job again and says whether it was sent.
+	pushes := func(app *testApp, sent *recorder, mode string) bool {
+		before := len(sent.pushed)
+		if _, err := queue.Dispatch(app.Context(t.Context()), uniqueJob{testJob{Mode: mode}}); err != nil {
+			t.Fatal(err)
+		}
+		return len(sent.pushed) > before
+	}
+	for _, tc := range []struct {
+		name, mode string
+		attempts   int
+		free       bool
+	}{
+		{"succeeded", "ok", 1, true},
+		{"failed for good", "fail", 2, true},
+		{"failed with tries left", "fail", 1, false},
+		{"released", "release", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, sent := queueApp(t, nil)
+			body := dispatch(t, app, sent, uniqueJob{testJob{Mode: tc.mode}})
+			if pushes(app, sent, tc.mode) {
+				t.Fatal("a duplicate was sent while the job was queued")
+			}
+			deliver(t, app, map[string]any{"timeout": 60}, record{MessageID: "m-1", Body: body, Attempts: tc.attempts})
+			if ran.Load() != 1 {
+				t.Fatalf("ran %d times, want 1", ran.Load())
+			}
+			if got := pushes(app, sent, tc.mode); got != tc.free {
+				t.Fatalf("sent again after the job %s: %v, want %v", tc.name, got, tc.free)
+			}
+		})
+	}
+}
+
+func TestUniqueJobStoppedAtTheDeadlineKeepsItsLock(t *testing.T) {
+	app, sent := queueApp(t, nil)
+	job := uniqueJob{testJob{Mode: "slow"}}
+	body := dispatch(t, app, sent, job)
+	got := deliver(t, app, map[string]any{"timeout": 1}, record{MessageID: "m-1", Body: body, Attempts: 1})[0]
+	if !got.Released || !got.KeepsTries {
+		t.Fatalf("outcome %+v, want released keeping its tries", got)
+	}
+	if _, err := queue.Dispatch(app.Context(t.Context()), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.pushed) != 1 {
+		t.Fatalf("%d messages sent, want the first only", len(sent.pushed))
+	}
+}
+
+// The framework limits how long a request body may stall. A batch larger
+// than its ordinary body limit, whose job outlasts that time, still runs to
+// the batch's own deadline over a real connection.
+func TestLongJobAndLargeBatchOutlastTheFrameworksBodyLimits(t *testing.T) {
+	app, sent := queueApp(t, map[string]string{"SERVER_BODY_TIMEOUT": "1"})
+	server := httptest.NewServer(app)
+	defer server.Close()
+	body, _ := json.Marshal(map[string]any{
+		"records": []record{{MessageID: "m-1", Body: dispatch(t, app, sent, testJob{Mode: "slow"}), Attempts: 1}},
+		"options": map[string]any{"timeout": 5},
+		"padding": strings.Repeat("x", 5<<20),
+	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/__ske/queue", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = internal()
+	started := time.Now()
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var got queueAnswer
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("queue: %d, %v", res.StatusCode, err)
+	}
+	if took := time.Since(started); took < 2*time.Second {
+		t.Fatalf("the job was stopped after %s, before the batch's deadline", took)
+	}
+	if len(got.Outcomes) != 1 || !got.Outcomes[0].Released || !got.Outcomes[0].KeepsTries {
+		t.Fatalf("outcomes %+v, want released keeping its tries", got.Outcomes)
+	}
+}
+
+func TestBatchOverTheQueueRoutesLimitIsRefused(t *testing.T) {
+	app, _ := queueApp(t, nil)
+	res := app.do(http.MethodPost, "/__ske/queue", `{"padding":"`+strings.Repeat("x", maxBatchBytes)+`"}`, internal())
+	if res.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("queue: %d, want 413", res.Code)
+	}
+}

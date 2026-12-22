@@ -8,7 +8,7 @@ Runs a [Laravel Go](https://go.laravel.com) application on SKE with the framewor
 go get go.ske.io/bridge/laravel
 ```
 
-Go 1.27 or later, and `go.laravel.com` v0.2.x. The framework is in beta: each new release is tested before this package supports it.
+Go 1.27 or later, and `go.laravel.com` v0.4.x. The framework is in beta: each new release is tested before this package supports it.
 
 ## Add the package
 
@@ -41,6 +41,8 @@ A job still running when its batch runs out of time has its context cancelled. I
 
 Large payloads kept in the cache (`SQS_OVERFLOW_ENABLED`) and jobs delayed by more than SQS's 15 minutes work as they do with the framework's own SQS driver.
 
+Unique jobs (`Unique`, `UniqueFor`) and debounced ones are tracked in the default cache store, so use one every instance shares, such as `redis` or `database`, not `memory`.
+
 ## Scheduler
 
 Use the framework's scheduler. Set the environment's scheduler command to:
@@ -67,9 +69,9 @@ The application's log records are written to stderr as the platform's JSON lines
 
 ## Maintenance mode
 
-Turn maintenance mode on from the dashboard, not with `down`: each instance has its own filesystem. Visitors then get your application's 503 error page. `MAINTENANCE_MODE_SECRET` works like `down --secret`: visiting `/<secret>` lets that browser in for 12 hours. Addresses on the environment's access list get through as well.
+Turn maintenance mode on from the dashboard. Visitors then get your application's 503 error page. Set `MAINTENANCE_MODE_SECRET` to look at the site while it is down: visiting `/<secret>` lets that browser in for 12 hours. Addresses on the environment's access list get through as well.
 
-The `Except` paths of the framework's maintenance middleware apply to `down` only. To keep paths open during the platform's maintenance mode, such as webhooks, give them to the package:
+To keep paths open during maintenance mode, such as webhooks, give them to the package:
 
 ```go
 bridgelaravel.New(bridgelaravel.WithMaintenanceExcept("webhooks/*"))
