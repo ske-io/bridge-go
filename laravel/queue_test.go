@@ -71,6 +71,13 @@ func (testJob) Failed(ctx context.Context, err error) error {
 	return nil
 }
 
+// uniqueJob is a testJob that ignores duplicate dispatches until it is done.
+type uniqueJob struct{ testJob }
+
+func (uniqueJob) JobName() string { return "test.unique" }
+
+func (uniqueJob) JobOptions() queue.Options { return queue.Options{Tries: 2, UniqueFor: time.Hour} }
+
 func resetJobs() {
 	ran.Store(0)
 	failedRuns.Store(0)
@@ -110,7 +117,7 @@ func queueApp(t *testing.T, vars map[string]string) (*testApp, *recorder) {
 		all[k] = v
 	}
 	options := laravelOptions()
-	options.Jobs = []any{testJob{}}
+	options.Jobs = []any{testJob{}, uniqueJob{}}
 	options.QueueConnections = map[string]queue.Connection{"sqs": {Driver: sent, Queue: "default"}}
 	if all["DATABASE_URL"] != "" {
 		options.Drivers = []db.Driver{sqlite.Driver}
@@ -476,3 +483,55 @@ func TestJobIgnoringItsDeadlineEndsTheProcessUnanswered(t *testing.T) {
 }
 
 var _ laravel.Package = (*Package)(nil)
+
+func TestUniqueJobHoldsItsLockUntilItIsDone(t *testing.T) {
+	// pushes dispatches the job again and says whether it was sent.
+	pushes := func(app *testApp, sent *recorder, mode string) bool {
+		before := len(sent.pushed)
+		if _, err := queue.Dispatch(app.Context(t.Context()), uniqueJob{testJob{Mode: mode}}); err != nil {
+			t.Fatal(err)
+		}
+		return len(sent.pushed) > before
+	}
+	for _, tc := range []struct {
+		name, mode string
+		attempts   int
+		free       bool
+	}{
+		{"succeeded", "ok", 1, true},
+		{"failed for good", "fail", 2, true},
+		{"failed with tries left", "fail", 1, false},
+		{"released", "release", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, sent := queueApp(t, nil)
+			body := dispatch(t, app, sent, uniqueJob{testJob{Mode: tc.mode}})
+			if pushes(app, sent, tc.mode) {
+				t.Fatal("a duplicate was sent while the job was queued")
+			}
+			deliver(t, app, map[string]any{"timeout": 60}, record{MessageID: "m-1", Body: body, Attempts: tc.attempts})
+			if ran.Load() != 1 {
+				t.Fatalf("ran %d times, want 1", ran.Load())
+			}
+			if got := pushes(app, sent, tc.mode); got != tc.free {
+				t.Fatalf("sent again after the job %s: %v, want %v", tc.name, got, tc.free)
+			}
+		})
+	}
+}
+
+func TestUniqueJobStoppedAtTheDeadlineKeepsItsLock(t *testing.T) {
+	app, sent := queueApp(t, nil)
+	job := uniqueJob{testJob{Mode: "slow"}}
+	body := dispatch(t, app, sent, job)
+	got := deliver(t, app, map[string]any{"timeout": 1}, record{MessageID: "m-1", Body: body, Attempts: 1})[0]
+	if !got.Released || !got.KeepsTries {
+		t.Fatalf("outcome %+v, want released keeping its tries", got)
+	}
+	if _, err := queue.Dispatch(app.Context(t.Context()), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent.pushed) != 1 {
+		t.Fatalf("%d messages sent, want the first only", len(sent.pushed))
+	}
+}

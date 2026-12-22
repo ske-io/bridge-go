@@ -2,9 +2,12 @@ package bridgelaravel
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
+	"go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/middleware"
 	"go.laravel.com/routing"
 	weblib "go.laravel.com/web"
 )
@@ -105,5 +108,23 @@ func TestMaintenanceIgnoresTheBypassHeaderWithoutAToken(t *testing.T) {
 	app := maintenanceApp(t, "", "")
 	if res := app.do(http.MethodGet, "/", "", http.Header{"Ske-Maintenance-Bypass": {""}}); res.Code != http.StatusServiceUnavailable {
 		t.Fatalf("empty header, no token: %d, want 503", res.Code)
+	}
+}
+
+func TestMaintenanceRunsAfterHostChecksAndCORS(t *testing.T) {
+	names := func(global weblib.Stack) []string {
+		m := &laravel.Middleware{Global: global}
+		addMaintenance(m, nil)
+		return m.Global.Names()
+	}
+	mw := weblib.Stack{platformMaintenance{}}.Names()[0]
+
+	got := names(weblib.Stack{middleware.TrustHosts{}, middleware.HandleCORS{}, middleware.SpoofMethods{}, middleware.TrimStrings{}})
+	if at := slices.Index(got, mw); at != 2 || len(got) != 5 {
+		t.Fatalf("the default stack: %v, want maintenance third", got)
+	}
+	got = names(weblib.Stack{middleware.TrustHosts{}, middleware.HandleCORS{}})
+	if at := slices.Index(got, mw); at != 2 {
+		t.Fatalf("without SpoofMethods: %v, want maintenance last", got)
 	}
 }
