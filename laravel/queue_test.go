@@ -535,3 +535,46 @@ func TestUniqueJobStoppedAtTheDeadlineKeepsItsLock(t *testing.T) {
 		t.Fatalf("%d messages sent, want the first only", len(sent.pushed))
 	}
 }
+
+// The framework limits how long a request body may stall. A batch larger
+// than its ordinary body limit, whose job outlasts that time, still runs to
+// the batch's own deadline over a real connection.
+func TestLongJobAndLargeBatchOutlastTheFrameworksBodyLimits(t *testing.T) {
+	app, sent := queueApp(t, map[string]string{"SERVER_BODY_TIMEOUT": "1"})
+	server := httptest.NewServer(app)
+	defer server.Close()
+	body, _ := json.Marshal(map[string]any{
+		"records": []record{{MessageID: "m-1", Body: dispatch(t, app, sent, testJob{Mode: "slow"}), Attempts: 1}},
+		"options": map[string]any{"timeout": 5},
+		"padding": strings.Repeat("x", 5<<20),
+	})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/__ske/queue", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = internal()
+	started := time.Now()
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var got queueAnswer
+	if err := json.NewDecoder(res.Body).Decode(&got); err != nil || res.StatusCode != http.StatusOK {
+		t.Fatalf("queue: %d, %v", res.StatusCode, err)
+	}
+	if took := time.Since(started); took < 2*time.Second {
+		t.Fatalf("the job was stopped after %s, before the batch's deadline", took)
+	}
+	if len(got.Outcomes) != 1 || !got.Outcomes[0].Released || !got.Outcomes[0].KeepsTries {
+		t.Fatalf("outcomes %+v, want released keeping its tries", got.Outcomes)
+	}
+}
+
+func TestBatchOverTheQueueRoutesLimitIsRefused(t *testing.T) {
+	app, _ := queueApp(t, nil)
+	res := app.do(http.MethodPost, "/__ske/queue", `{"padding":"`+strings.Repeat("x", maxBatchBytes)+`"}`, internal())
+	if res.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("queue: %d, want 413", res.Code)
+	}
+}

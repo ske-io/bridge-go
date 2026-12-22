@@ -41,7 +41,7 @@ A job still running when its batch runs out of time has its context cancelled. I
 
 Large payloads kept in the cache (`SQS_OVERFLOW_ENABLED`) and jobs delayed by more than SQS's 15 minutes work as they do with the framework's own SQS driver.
 
-Unique jobs (`Unique`, `UniqueFor`) and debounced ones are tracked in the default cache store, so use one every instance shares, such as Redis or the database, not `memory` or `file`.
+Unique jobs (`Unique`, `UniqueFor`) and debounced ones are tracked in the default cache store, so use one every instance shares, such as `redis` or `database`, not `memory`.
 
 ## Scheduler
 

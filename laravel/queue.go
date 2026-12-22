@@ -55,6 +55,11 @@ const (
 
 func (p *Package) serveQueue(r *web.Request) *web.Response {
 	received := time.Now()
+	// The framework's own body limit is made for forms (2 MiB); a batch of
+	// large messages is over it.
+	limits := r.Limits()
+	limits.Body = maxBatchBytes + 1
+	r.SetLimits(limits)
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBatchBytes+1))
 	switch {
 	case err != nil:
