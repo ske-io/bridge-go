@@ -2,6 +2,7 @@ package bridgelaravel
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"strconv"
 	"strings"
@@ -86,7 +87,7 @@ func newSMTPServer(t *testing.T) *smtpServer {
 
 type welcomeMail struct{}
 
-func (welcomeMail) Build() mail.Message {
+func (welcomeMail) Build(context.Context) mail.Message {
 	return mail.Message{
 		From:    mail.Addr("app@example.com"),
 		To:      []mail.Address{mail.Addr("ada@example.com", "Ada")},
