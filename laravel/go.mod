@@ -3,7 +3,7 @@ module go.ske.io/bridge/laravel
 go 1.27
 
 require (
-	go.laravel.com v0.4.0
+	go.laravel.com v0.5.0
 	go.ske.io/bridge v0.1.0
 )
 

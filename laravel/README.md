@@ -8,7 +8,7 @@ Runs a [Laravel Go](https://go.laravel.com) application on SKE with the framewor
 go get go.ske.io/bridge/laravel
 ```
 
-Go 1.27 or later, and `go.laravel.com` v0.4.x. The framework is in beta: each new release is tested before this package supports it.
+Go 1.27 or later, and `go.laravel.com` v0.5.x. The framework is in beta: each new release is tested before this package supports it.
 
 ## Add the package
 
