@@ -1,8 +1,10 @@
 package bridgelaravel
 
 import (
+	"errors"
 	"io"
 	"os"
+	"reflect"
 
 	"go.laravel.com"
 	"go.ske.io/bridge"
@@ -87,7 +89,6 @@ func (p *Package) Register(app *laravel.Registrar) error {
 		// meet CORS, maintenance mode or a route's timeout.
 		m.Global.Prepend(internalRoutes{p: p})
 		if platform {
-			m.Proxies = append(m.Proxies, "127.0.0.1", "::1")
 			trustPlatformHosts(m, hosts, appURL)
 			if bridge.MaintenanceActive() {
 				addMaintenance(m, p.maintenanceExcept)
@@ -96,6 +97,9 @@ func (p *Package) Register(app *laravel.Registrar) error {
 	})
 	if !platform {
 		return nil
+	}
+	if err := trustEntryProxy(app); err != nil {
+		return err
 	}
 	useSQS(app)
 	useCachePrefix(app)
@@ -128,4 +132,22 @@ func useCachePrefix(app *laravel.Registrar) {
 	if prefix := os.Getenv("SKE_CACHE_PREFIX"); prefix != "" {
 		app.Config().Cache.Prefix = prefix
 	}
+}
+
+// Laravel Go renamed Middleware.Proxies to TrustedProxies in v0.6.
+// Resolve the field at registration, before the middleware callbacks run.
+func trustEntryProxy(app *laravel.Registrar) error {
+	typ := reflect.TypeFor[laravel.Middleware]()
+	field, ok := typ.FieldByName("TrustedProxies")
+	if !ok {
+		field, ok = typ.FieldByName("Proxies")
+	}
+	if !ok || len(field.Index) != 1 || field.Type != reflect.TypeFor[[]string]() {
+		return errors.New("ske: unsupported Laravel middleware proxy configuration")
+	}
+	app.Middleware(func(m *laravel.Middleware) {
+		proxies := reflect.ValueOf(m).Elem().FieldByIndex(field.Index)
+		proxies.Set(reflect.AppendSlice(proxies, reflect.ValueOf([]string{"127.0.0.1", "::1"})))
+	})
+	return nil
 }

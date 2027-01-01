@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directories:
+      - "/"
+      - "/laravel"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 15
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 15
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
